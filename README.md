@@ -11,7 +11,7 @@
 - 作者 / 著作权人：**天窗tianchuang**
 - 应用包名：`com.quiz.finalprep`
 - 支持系统：Android 7.0 及以上（minSdk 24，targetSdk 34）
-- 安装包：见 GitHub Releases 中的 `刷题小栈.apk`
+- 安装包：见 GitHub Releases 中的 `shuati-xiaozhan-v1.0.apk`
 - 使用说明：[使用说明.txt](使用说明.txt)
 
 ## 功能特性
