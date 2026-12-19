@@ -1,0 +1,25 @@
+# 签名密钥与本地配置（禁止上传公开仓库）
+app/quiz.keystore
+*.keystore
+*.jks
+build.local.ps1
+
+# 本地构建产物
+build/
+publish/
+*.apk
+*.idsig
+
+# 本地工具链、测试依赖与缓存
+jdk/
+sdk/
+dl/
+test/
+node_modules/
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  刷题小栈 (Quiz Study App)
+  Copyright (c) 2026 天窗tianchuang. All rights reserved.
+  Licensed under PolyForm Noncommercial 1.0.0 - personal non-commercial use only.
+  源码公开，仅供个人学习，禁止商用；详见根目录 LICENSE 与 NOTICE。
+-->
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#4C7DF6</item>
+        <item name="android:statusBarColor">#4C7DF6</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">#4C7DF6</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

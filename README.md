@@ -1,0 +1,107 @@
+# 刷题小栈
+
+> **Copyright (c) 2026 天窗tianchuang. All rights reserved.**
+>
+> 源码公开，仅供个人学习、研究与非商业用途；**禁止商用**、付费分发、广告变现或二次打包上架。
+> 许可协议：[PolyForm Noncommercial License 1.0.0](LICENSE)（SPDX：`PolyForm-Noncommercial-1.0.0`）。
+
+刷题小栈是一款**纯离线、无广告、无需联网**的安卓本地刷题 App。支持导入 Word（`.docx`）题库，自动识别五大题型，按题型设置考试分值，支持背题模式、错题本、自定义考试方案和横向轮播滑动切题。
+
+- 当前版本：`v1.0`（初版）
+- 作者 / 著作权人：**天窗tianchuang**
+- 应用包名：`com.quiz.finalprep`
+- 支持系统：Android 7.0 及以上（minSdk 24，targetSdk 34）
+- 安装包：见 GitHub Releases 中的 `刷题小栈.apk`
+- 使用说明：[使用说明.txt](使用说明.txt)
+
+## 功能特性
+
+- **Word 题库导入**：自动识别单选题、多选题、判断题、简答题、计算题五类题型，题目、答案、解析一并整理。
+- **多种练习方式**：顺序练习、随机练习、题型练习、章节练习、收藏练习、笔记本、搜索练习。
+- **背题模式 / 答题模式**：刷题练习和错题本顶部可一键切换；背题模式直接高亮正确答案并展示解析，不参与判分、不记对错。
+- **错题本 / 斩题本**：答错自动收录，重练答对后自动移出；已掌握的题可斩题。
+- **自定义模拟考试**：
+  - 按题型设置题量与单题分值，支持 0.5 分小数
+  - 自定义时长（1–300 分钟）
+  - 固定按题型顺序出题：**单选 → 多选 → 判断 → 简答 → 计算**
+  - 考试方案可命名保存、一键载入，并自动记住上次考试方案
+  - 考试答完自动下一题（仅单选、判断，可开关）
+  - 交卷后可直接查看本次所有错题，支持背题模式逐题记忆
+- **界面与交互**：12 种主题色、深色模式、4 档字号、自定义背景图片、下一题按钮大小自定义、切题方式（仅按钮 / 仅滑动 / 按钮+滑动）、相邻题卡横向轮播跟手滑动。
+- **隐私友好**：纯离线运行，无联网权限，无广告，无第三方 SDK；题库与记录仅保存在本机。
+
+## 项目截图
+
+| 背题模式 | 错题本背题 | 考试成绩 | 本次错题回顾 |
+| --- | --- | --- | --- |
+| ![背题模式](screenshots/01_recite_mode.png) | ![错题本背题](screenshots/02_wrong_book.png) | ![考试成绩](screenshots/03_exam_result.png) | ![本次错题回顾](screenshots/04_exam_wrong_review.png) |
+
+关于页版权声明：
+
+![关于页版权声明](screenshots/05_about_copyright.png)
+
+## 目录结构
+
+```text
+.
+├─ app/
+│  ├─ assets/              # WebView 前端：HTML / CSS / JS
+│  ├─ java/                # Android 壳（WebView、文件选择、本地存储）
+│  ├─ res/                 # 应用名、主题、图标
+│  └─ AndroidManifest.xml
+├─ build.ps1               # 公开构建脚本（不含本机路径与签名口令）
+├─ build.local.example.ps1 # 本地配置模板（复制为 build.local.ps1 使用）
+├─ .gitignore              # 忽略本地配置、密钥与构建产物
+├─ LICENSE                 # PolyForm Noncommercial 1.0.0
+├─ NOTICE                  # 版权与作者声明
+├─ README.md
+├─ 使用说明.txt
+└─ screenshots/            # 项目截图
+```
+
+## 构建
+
+需要准备：
+
+- JDK 17
+- Android build-tools 34（`aapt2`、`d8`、`zipalign`、`apksigner`）
+- Android 34 平台（`android.jar`）
+- Python 3（构建脚本中用于把 `classes.dex` 写入 APK）
+- Windows PowerShell
+
+构建步骤：
+
+1. 复制 `build.local.example.ps1` 为 `build.local.ps1`，填写自己的 `$JDK`、`$BT`、`$PLATFORM` 路径；
+2. 如需签名安装，在 `build.local.ps1` 中填写**自己的** keystore 路径与口令；不填写则输出未签名 APK；
+3. 执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+- 已配置签名：产物位于 `build\FinalQuiz.apk`；
+- 未配置签名：产物位于 `build\FinalQuiz-unsigned.apk`，需自行用 `apksigner` 签名后安装；
+- 也可以通过环境变量配置：`QUIZ_JDK`、`QUIZ_BUILD_TOOLS`、`QUIZ_PLATFORM`、`QUIZ_KEYSTORE`、`QUIZ_KEY_ALIAS`、`QUIZ_KEYSTORE_PASS`、`QUIZ_KEY_PASS`。
+
+> **安全说明**：`build.local.ps1`、`*.keystore`、`*.jks`、`build/` 均已写入 `.gitignore`，不会进入版本控制。官方发布的 `刷题小栈.apk` 由作者使用私人密钥签名，公开仓库中不包含私钥；丢失签名密钥后将无法覆盖安装更新旧版本。
+
+## 版权与许可
+
+```text
+Copyright (c) 2026 天窗tianchuang. All rights reserved.
+```
+
+- 本项目的源码、界面、图标与文档版权归 **天窗tianchuang** 所有。
+- 源码采用 **PolyForm Noncommercial License 1.0.0** 许可：允许个人学习、研究、实验及非商业用途，**不允许任何商业用途**。
+- 再分发源码或安装包时，必须保留版权声明、`LICENSE` 全文以及 `Required Notice:` 声明。
+- 禁止未经书面许可的商用、付费分发、广告变现、换皮打包上架。
+- 如需商业授权，请通过项目仓库 Issue 联系作者 **天窗tianchuang**。
+- 许可协议全文以根目录 [LICENSE](LICENSE) 为准；`README` 中的中文说明仅为便于理解，不替代许可证正文。
+
+## 创作证据与署名
+
+- 作者署名 / 著作权人：**天窗tianchuang**
+- 版本：`刷题小栈 v1.0`（2026 年初版）
+- 本仓库中每个源码文件顶部均保留版权文件头；应用内「设置与主题 → 关于」页面展示版权行。
+- Git 提交历史、源码文件头、`NOTICE`、`LICENSE`、APK 签名证书与带作者的提交记录可作为创作与版本时间证据。
+- 如需更强的权属证明，可在中国版权保护中心申请《计算机软件著作权登记证书》，登记时软件名称填写「刷题小栈」，著作权人填写「天窗tianchuang」。
