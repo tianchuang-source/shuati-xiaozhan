@@ -188,13 +188,27 @@
   }
   function saveDBNow() { clearTimeout(saveTimer); Store.set('db', db); }
 
-  function emptyProgress() { return { done: {}, right: {}, wrong: {}, mastered: {}, fav: {}, notes: {}, exams: [] }; }
+  function emptyProgress() { return { done: {}, right: {}, wrong: {}, wrongTimes: {}, mastered: {}, fav: {}, notes: {}, exams: [] }; }
   function ensureProgress(bank) {
     if (!bank.progress || typeof bank.progress !== 'object') bank.progress = emptyProgress();
     var p = bank.progress;
-    ['done', 'right', 'wrong', 'mastered', 'fav', 'notes'].forEach(function (k) { if (!p[k] || typeof p[k] !== 'object') p[k] = {}; });
+    ['done', 'right', 'wrong', 'wrongTimes', 'mastered', 'fav', 'notes'].forEach(function (k) { if (!p[k] || typeof p[k] !== 'object') p[k] = {}; });
     if (!Array.isArray(p.exams)) p.exams = [];
+    // 旧数据兼容：v1.0 之前只在 wrong 中记 1，没有累计次数；迁移为至少错 1 次
+    Object.keys(p.wrong).forEach(function (qid) {
+      if (!(parseInt(p.wrongTimes[qid], 10) > 0)) p.wrongTimes[qid] = 1;
+    });
     return p;
+  }
+  function bumpWrongTimes(p, qid) {
+    if (!p.wrongTimes || typeof p.wrongTimes !== 'object') p.wrongTimes = {};
+    var cur = parseInt(p.wrongTimes[qid], 10);
+    p.wrongTimes[qid] = (cur > 0 ? cur : 0) + 1;
+    return p.wrongTimes[qid];
+  }
+  function wrongTimesOf(p, qid) {
+    var n = p && p.wrongTimes ? parseInt(p.wrongTimes[qid], 10) : 0;
+    return n > 0 ? n : 0;
   }
   function getBank(id) { for (var i = 0; i < db.banks.length; i++) if (db.banks[i].id === id) return db.banks[i]; return null; }
   function getQ(bank, qid) { for (var i = 0; i < bank.questions.length; i++) if (bank.questions[i].id === qid) return bank.questions[i]; return null; }
@@ -554,10 +568,51 @@
     go({ name: 'quiz' });
   }
 
+  function wrongBucketCounts(bank) {
+    var p = ensureProgress(bank), map = {}, max = 0, total = 0;
+    bank.questions.forEach(function (q) {
+      var n = wrongTimesOf(p, q.id);
+      if (n > 0) { map[n] = (map[n] || 0) + 1; total++; if (n > max) max = n; }
+    });
+    return { map: map, max: max, total: total };
+  }
+
+  function wrongEmptyTip() { toast('错题本是空的，去练习中答错的题会自动收录到这里'); }
+
+  function openWrongBookSheet(bank) {
+    if (!bank) return;
+    var p = ensureProgress(bank);
+    var activeN = poolByMode(bank, 'wrong').length;
+    var bk = wrongBucketCounts(bank);
+    var topN = Math.max(4, bk.max);
+    var cells = '';
+    for (var n = 1; n <= topN; n++) {
+      var cnt = bk.map[n] || 0;
+      cells += '<button class="wb-count-btn' + (cnt ? '' : ' empty') + '" data-act="wrong-times-go" data-n="' + n + '">' +
+        '<b>错' + n + '次</b><span>' + (cnt ? cnt + ' 道题' : '暂无') + '</span></button>';
+    }
+    var inner = '<div class="modal-box sheet wb-sheet">' +
+      '<div class="modal-title"><span>错题本</span><button class="m-close" data-act="close-modal">' + icon('x') + '</button></div>' +
+      '<div class="modal-body wb-body">' +
+        '<div class="wb-summary">当前错题本共 <b>' + activeN + '</b> 道错题' +
+          (bk.total > activeN ? ' · 累计错题 <b>' + bk.total + '</b> 道' : '') + '</div>' +
+        '<div class="wb-choice-row">' +
+          '<button class="wb-choice wb-recite" data-act="wrong-choice" data-v="recite">' + icon('eye') + '<b>背题模式</b><span>直接看答案和解析</span></button>' +
+          '<button class="wb-choice wb-answer" data-act="wrong-choice" data-v="answer">' + icon('checkCircle') + '<b>答题模式</b><span>作答后判对错</span></button>' +
+          '<button class="wb-choice wb-times on" data-act="wrong-times" data-v="times">' + icon('grid') + '<b>错题次数</b><span>按累计错误次数分组</span></button>' +
+        '</div>' +
+        '<div class="wb-times-head"><b>' + icon('xCircle') + ' 错题次数</b><span>点击「错N次」开始练习，进入后可切换背题 / 答题模式</span></div>' +
+        '<div class="wb-count-grid">' + cells + '</div>' +
+        '<div class="wb-times-note">' + icon('info') + ' 每答错一次记 1 次（练习与考试均计入）；答对后会移出错题本，但历史错误次数仍保留。</div>' +
+      '</div></div>';
+    openModal(inner, { maskClose: true });
+  }
+
   function handleStartMode(bank, mode) {
     if (mode === 'type') { openTypeSheet(bank); return; }
     if (mode === 'chapter') { openChapterSheet(bank); return; }
     if (mode === 'exam') { openExamCfg(bank); return; }
+    if (mode === 'wrong') { openWrongBookSheet(bank); return; }
     var qs = poolByMode(bank, mode).map(function (q) { return q.id; });
     if (!qs.length) {
       var tips = { wrong: '错题本是空的，去练习中答错的题会自动收录到这里', mastered: '斩题本是空的，刷题时点「斩题」即可把已掌握的题收录到这里', fav: '还没有收藏题目，刷题时点「收藏」即可加入', note: '还没有笔记，刷题时点「笔记」记录易错点' };
@@ -897,6 +952,7 @@
     } else {
       delete p.right[q.id];
       p.wrong[q.id] = 1;
+      bumpWrongTimes(p, q.id);
       if (session && session.source === 'mastered') delete p.mastered[q.id];
     }
     saveDB();
@@ -1122,6 +1178,7 @@
     return '<div class="q-head">' +
       '<span class="badge b-' + q.type + '">' + qTypeLabel(q) + '</span>' +
       '<span class="q-index">第 ' + (idx + 1) + ' 题 / 共 ' + n + ' 题</span>' +
+      (!isExam && wrongTimesOf(p, q.id) > 0 ? '<span class="q-wrongtimes">' + icon('xCircle') + ' 累计错 ' + wrongTimesOf(p, q.id) + ' 次</span>' : '') +
       (q.chapter ? '<span class="q-chapter">' + esc(q.chapter) + '</span>' : '') +
       '</div>' +
       '<div class="q-stem">' + esc(q.stem) + '</div>' +
@@ -1629,8 +1686,8 @@
         '</div>' +
         '<div class="about-box">' +
           '<div class="app-logo">' + icon('book') + '</div>' +
-          '<b>刷题小栈 v1.0</b>' +
-          '纯离线运行 · 所有数据仅保存在本机<br>支持导入 Word(.docx) 与图片识别，自动整理成五类题型' +
+          '<b>刷题小栈 v1.1</b>' +
+          '纯离线运行 · 所有数据仅保存在本机<br>支持导入 Word(.docx) 与图片识别，自动整理成五类题型<br>错题本支持背题模式、答题模式与按错题次数练习' +
           '<div class="about-copy">© 2026 天窗tianchuang · 保留所有权利<br>源码公开，仅供个人学习，禁止商用<br>PolyForm Noncommercial License 1.0.0</div>' +
         '</div>' +
       '</div></div>';
@@ -2175,6 +2232,7 @@
       '<div class="help-step"><div class="help-num">3</div><div class="help-txt">在大题标题里写清题型，如 <b>一、单项选择题</b>、<b>二、多选题</b>、<b>三、判断题</b>、<b>四、简答题</b>、<b>五、计算题</b>；章节标题写成 <b>第一章 XXX</b> 即可支持章节练习。单题也可在题干前加 <b>【单选】【多选】【判断】【简答】【计算】</b> 或 <b>判断：</b> 等前缀。</div></div>' +
       '<div class="help-step"><div class="help-num">4</div><div class="help-txt">也支持答案嵌在题干括号里的写法，如 <b>（ A ）</b>、<b>（ √ ）</b>，以及「题目 | 答案」两列表格。识别不准确的题可在刷题时点「纠错」手动修改。</div></div>' +
       '<div class="help-step"><div class="help-num">5</div><div class="help-txt"><b>图片识别导入：</b>在首页或题库详情点「图片识别导入」，选择题目截图或配图（一次最多 9 张）。识别为<b>完整题目</b>的图片会自动提取文字并整理成题目；识别为<b>配图</b>的图片会自动挂到同批次相邻题目，或题干中写有「如图1」「图1」的对应题目。导入前可在预览中核对文字、改为配图/题目、手动选择关联题目。</div></div>' +
+      '<div class="help-step"><div class="help-num">6</div><div class="help-txt"><b>错题本与错题次数：</b>题库详情页点「错题本」后，可选<b>背题模式</b>、<b>答题模式</b>或<b>错题次数</b>。错题次数按每道题累计答错的次数分成「错1次」「错2次」「错3次」…，点击任一档开始练习，题内仍可随时切换背题 / 答题模式；每答错一次记 1 次，答对后移出错题本但保留历史错误次数。</div></div>' +
       '<div class="help-txt" style="margin-bottom:4px"><b>示例：</b></div>' +
       '<div class="help-example">' + esc(ex).replace(/^(一、.*|二、.*|三、.*|四、.*|五、.*)$/gm, '<b>$1</b>') + '</div>' +
       '<button class="btn primary block" style="margin-top:10px" data-act="close-modal">我知道了</button>';
@@ -2572,6 +2630,24 @@
       if (r.name === 'detail') bank = getBank(r.bankId);
       handleStartMode(bank, mode);
     },
+    'wrong-choice': function (el) {
+      var r = currentRoute(); var bank = r && r.bankId ? getBank(r.bankId) : null; if (!bank) return;
+      var v = el.dataset.v === 'recite' ? 'recite' : 'answer';
+      var qs = poolByMode(bank, 'wrong').map(function (q) { return q.id; });
+      if (!qs.length) { wrongEmptyTip(); return; }
+      closeModal();
+      startSession(bank, qs, { source: 'wrong', title: '错题本', studyMode: v, lockMode: false });
+    },
+    'wrong-times': function (el) { /* 错题次数面板已在弹窗中直接展示，点击仅保持选中状态 */ },
+    'wrong-times-go': function (el) {
+      var r = currentRoute(); var bank = r && r.bankId ? getBank(r.bankId) : null; if (!bank) return;
+      var n = parseInt(el.dataset.n, 10) || 0;
+      var p = ensureProgress(bank);
+      var qs = bank.questions.filter(function (q) { return wrongTimesOf(p, q.id) === n; }).map(function (q) { return q.id; });
+      if (!qs.length) { toast('还没有错过 ' + n + ' 次的题目'); return; }
+      closeModal();
+      startSession(bank, qs, { source: 'wrongcnt', title: '错题本 · 错' + n + '次' });
+    },
     'type-go': function (el) {
       var r = currentRoute(); var bank = getBank(r.bankId); if (!bank) return;
       var type = el.dataset.type, p = bank.progress;
@@ -2921,7 +2997,10 @@
         var p = ensureProgress(bank);
         p.done[qid] = 1;
         if (lastResult.selfGrades[qid] === true) { p.right[qid] = 1; delete p.wrong[qid]; }
-        else if (lastResult.selfGrades[qid] === false) { delete p.right[qid]; p.wrong[qid] = 1; }
+        else if (lastResult.selfGrades[qid] === false) {
+          delete p.right[qid]; p.wrong[qid] = 1;
+          if (prev !== false) bumpWrongTimes(p, qid);
+        }
         // 同步到回看
         var a = lastResult.answers[qid] || (lastResult.answers[qid] = {});
         a.submitted = (lastResult.selfGrades[qid] !== undefined);

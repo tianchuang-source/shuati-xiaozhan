@@ -7,8 +7,8 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.quiz.finalprep"
-    android:versionCode="18"
-    android:versionName="1.0">
+    android:versionCode="19"
+    android:versionName="1.1">
 
     <!-- 适配手机、平板、横屏、小屏与大屏设备 -->
     <supports-screens
