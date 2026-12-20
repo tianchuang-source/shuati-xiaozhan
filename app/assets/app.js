@@ -114,7 +114,7 @@
     set: function (key, val) {
       try {
         var s = JSON.stringify(val);
-        if (Android && Android.putStore) { Android.putStore(key, s); }
+        if (Android && Android.putStore) { if (Android.putStore(key, s) === false) throw new Error('write failed'); }
         else localStorage.setItem('qs_' + key, s);
         return true;
       } catch (e) { toast('保存失败：存储空间不足'); return false; }
@@ -175,10 +175,37 @@
     return JSON.stringify({ app: '刷题小栈', version: 1, banks: db.banks, images: images });
   }
 
-  var db = Store.get('db');
-  if (!db || !Array.isArray(db.banks)) db = { banks: [] };
+  // 启动时校验本机数据：旧数据/异常数据自动补齐必要字段，避免个别损坏导致页面报错
+  var VALID_TYPES = ['single', 'multi', 'judge', 'short', 'calc'];
+  function normalizeLoadedDb(raw) {
+    var out = { banks: [] };
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.banks)) return out;
+    var stamp = Date.now().toString(36);
+    raw.banks.forEach(function (b, bi) {
+      if (!b || typeof b !== 'object' || !Array.isArray(b.questions)) return;
+      if (!b.id) b.id = 'b' + stamp + '_' + bi;
+      if (typeof b.name !== 'string' || !b.name) b.name = '未命名题库';
+      var qs = [];
+      b.questions.forEach(function (q, qi) {
+        if (!q || typeof q !== 'object') return;
+        if (!q.id) q.id = 'q' + stamp + '_' + bi + '_' + qi;
+        if (VALID_TYPES.indexOf(q.type) < 0) q.type = 'single';
+        if (!Array.isArray(q.options)) q.options = [];
+        if (typeof q.stem !== 'string') q.stem = q.stem == null ? '' : String(q.stem);
+        if (typeof q.analysis !== 'string') q.analysis = q.analysis == null ? '' : String(q.analysis);
+        if (!Array.isArray(q.images)) q.images = [];
+        qs.push(q);
+      });
+      b.questions = qs;
+      out.banks.push(b);
+    });
+    return out;
+  }
+  var db = normalizeLoadedDb(Store.get('db'));
   var defaultSettings = { color: 'blue', dark: false, fontScale: 1, autoNext: false, examAutoNext: true, nextBtnSize: 56, navMode: 'both', studyMode: 'answer', examCfg: null, shuffleOpts: false, bgImage: '', bgDim: 0.72 };
-  var settings = Object.assign({}, defaultSettings, Store.get('settings') || {});
+  var savedSettings = Store.get('settings');
+  if (!savedSettings || typeof savedSettings !== 'object' || Array.isArray(savedSettings)) savedSettings = {};
+  var settings = Object.assign({}, defaultSettings, savedSettings);
   db.banks.forEach(ensureProgress);
 
   var saveTimer = null;
@@ -343,6 +370,10 @@
   }
 
   function render(keepScroll) {
+    // 重建页面前清理未完成的滑动动画/回弹定时器，避免旧回调作用到新页面或新题目
+    clearSwipeTimers();
+    swipeTracking = false; swipeDir = 0; swipeStage = null; swipeAnimating = false;
+    cancelExamAutoNext();
     var oldEl = appEl.querySelector('.scroll-root');
     if (oldEl) lastScroll = { key: oldEl.dataset.scrollkey || '', top: oldEl.scrollTop };
     var route = currentRoute();
@@ -1744,6 +1775,7 @@
   var imagePickPurpose = '';   // 'import' 图片导入 / 'edit' 纠错编辑添加配图
   var imageImportBankId = '';  // 从题库详情进入时默认导入到该题库
   var imgImport = null;        // 当前图片导入预览状态
+  var ocrRunId = 0;            // 识别批次编号：新批次开始后旧批次回调自动失效，避免结果串入新批次
 
   function startImageImport(bankId) {
     if (!QSOcr || typeof window.Tesseract === 'undefined') { toast('图片识别模块未加载，请更新 App 后重试'); return; }
@@ -1803,9 +1835,11 @@
     }
     if (!arr.length) { toast('没有可识别的图片'); return; }
     var total = arr.length;
+    var runId = ++ocrRunId;
     showOcrProgressModal();
     var items = [], idx = 0;
     function step() {
+      if (runId !== ocrRunId) return;
       if (idx >= total) {
         var okItems = items.filter(function (x) { return x.kind !== 'error'; });
         var errCount = items.length - okItems.length;
@@ -1824,6 +1858,7 @@
       var cur = arr[idx];
       setOcrProgress(Math.max(0.04, idx / total), '正在识别第 ' + (idx + 1) + ' / ' + total + ' 张…', cur.name);
       QSOcr.recognize(cur.data, function (m) {
+        if (runId !== ocrRunId) return;
         if (m && m.status === 'recognizing text') {
           var frac = (idx + (m.progress || 0)) / total;
           setOcrProgress(frac, '正在识别第 ' + (idx + 1) + ' / ' + total + ' 张（' + Math.round((m.progress || 0) * 100) + '%）', cur.name);
@@ -1832,6 +1867,7 @@
           setOcrProgress(Math.max(0.04, idx / total), map[m.status] || '正在加载离线识别引擎…', '首次识别约 2~5 秒，之后会更快');
         }
       }).then(function (rawText) {
+        if (runId !== ocrRunId) return;
         var a = QSOcr.analyze(rawText);
         var kind = a.kind, questions = a.questions || [], ocrText = a.normalized || '';
         if (kind === 'question' && !questions.length) { kind = 'figure'; questions = []; }
@@ -1845,6 +1881,7 @@
         idx++;
         setTimeout(step, 20);
       }).catch(function (err) {
+        if (runId !== ocrRunId) return;
         items.push({
           id: 'ii' + Date.now().toString(36) + '_' + idx + '_' + Math.floor(Math.random() * 1000).toString(36),
           name: cur.name, data: cur.data, kind: 'error', ocrText: '', questions: [], confidence: 0,
@@ -3403,23 +3440,36 @@
       var shift = w + 14;
       var remain = Math.max(0, shift - Math.abs(rawDx));
       var dur = Math.max(140, Math.min(260, Math.round(140 + remain / shift * 120)));
+      var startSession = session, startIdx = session.idx;
       swipeAnimating = true;
       stage.style.transition = 'transform ' + dur + 'ms cubic-bezier(.22,.8,.26,1)';
       stage.style.transform = 'translate3d(' + (goNext ? -shift : shift) + 'px,0,0)';
       swipeAnimTimer = setTimeout(function () {
         swipeAnimTimer = null;
-        if (goNext) nextQuestion(); else prevQuestion();
         swipeAnimating = false;
+        // 动画期间若已离开刷题页、切题、打开弹层或切换了题库，则放弃本次切题并复位轨道
+        if (!swipeAllowed() || session !== startSession || !session || session.idx !== startIdx) {
+          var st0 = document.querySelector('.quiz-stage');
+          if (st0) { resetSwipeStage(st0); clearSwipeNeighbors(); }
+          return;
+        }
+        if (goNext) nextQuestion(); else prevQuestion();
       }, dur + 5);
     } else {
       // 边界（最后一题继续左滑）：滑出后交卷/完成练习
+      var startSession2 = session, startIdx2 = session.idx;
       swipeAnimating = true;
       stage.style.transition = 'transform .18s cubic-bezier(.4,0,.7,.4)';
       stage.style.transform = 'translate3d(' + (goNext ? -Math.round(w * 0.55) : Math.round(w * 0.55)) + 'px,0,0)';
       swipeAnimTimer = setTimeout(function () {
         swipeAnimTimer = null;
-        if (goNext) nextQuestion(); else prevQuestion();
         swipeAnimating = false;
+        if (!swipeAllowed() || session !== startSession2 || !session || session.idx !== startIdx2) {
+          var st1 = document.querySelector('.quiz-stage');
+          if (st1) { resetSwipeStage(st1); clearSwipeNeighbors(); }
+          return;
+        }
+        if (goNext) nextQuestion(); else prevQuestion();
         var st = document.querySelector('.quiz-stage');
         if (st && !swipeAllowed()) { resetSwipeStage(st); clearSwipeNeighbors(); }
       }, 175);

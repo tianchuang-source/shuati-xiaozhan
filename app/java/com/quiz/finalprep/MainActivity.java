@@ -214,6 +214,18 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        // 退到后台/进程可能被系统回收前，先把防抖中的数据立即落盘
+        if (webView != null) {
+            try {
+                webView.evaluateJavascript("window.__flush && window.__flush()", null);
+            } catch (Exception ignored) {
+            }
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         if (webView != null) {
             try {
@@ -240,24 +252,35 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void putStore(String key, String value) {
+        public boolean putStore(String key, String value) {
             try {
                 File f = storeFile(key);
                 File tmp = new File(getFilesDir(), f.getName() + ".tmp");
+                byte[] data = value.getBytes(StandardCharsets.UTF_8);
                 FileOutputStream fos = new FileOutputStream(tmp);
-                fos.write(value.getBytes(StandardCharsets.UTF_8));
-                fos.flush();
-                fos.close();
-                if (f.exists() && !f.delete()) {
-                    // 忽略删除失败，直接覆盖
+                try {
+                    fos.write(data);
+                    fos.flush();
+                } finally {
+                    try { fos.close(); } catch (Exception ignored) {}
                 }
                 if (!tmp.renameTo(f)) {
-                    FileOutputStream fos2 = new FileOutputStream(f);
-                    fos2.write(value.getBytes(StandardCharsets.UTF_8));
-                    fos2.close();
-                    tmp.delete();
+                    // 某些文件系统不允许 rename 覆盖已存在文件：删除旧文件后再试一次
+                    if (f.exists()) f.delete();
+                    if (!tmp.renameTo(f)) {
+                        FileOutputStream fos2 = new FileOutputStream(f);
+                        try {
+                            fos2.write(data);
+                            fos2.flush();
+                        } finally {
+                            try { fos2.close(); } catch (Exception ignored) {}
+                        }
+                        tmp.delete();
+                    }
                 }
-            } catch (Exception ignored) {
+                return true;
+            } catch (Exception e) {
+                return false;
             }
         }
 
