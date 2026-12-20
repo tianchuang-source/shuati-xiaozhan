@@ -274,7 +274,7 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
 .quiz-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 14px 14px 22px; }
 .q-card, .neighbor-card { background: var(--card); border-radius: 20px; padding: 16px 16px 14px; box-shadow: 0 4px 18px -12px rgba(30,45,90,.2); }
 .quiz-stage { position: relative; will-change: transform; }
-.quiz-stage.swipe-dragging { will-change: transform; }
+.quiz-stage.swipe-dragging { will-change: transform; transition: none !important; }
 .quiz-neighbor { position: absolute; top: 0; width: 100%; pointer-events: none; }
 .quiz-neighbor.prev { right: calc(100% + 14px); }
 .quiz-neighbor.next { left: calc(100% + 14px); }

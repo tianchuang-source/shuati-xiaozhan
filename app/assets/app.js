@@ -1663,7 +1663,7 @@
         '<input type="file" id="bgFileInput" accept="image/*" style="display:none">' +
         '<div class="set-block-title" style="padding-left:18px">答题</div>' +
         '<div class="set-group">' +
-          '<div class="set-row" style="flex-direction:column;align-items:stretch"><div class="set-label">' + icon('right') + '<span class="set-label-txt">切题方式<span class="set-desc">选择点击底部按钮、左右滑动屏幕切题，或两种方式同时使用</span></span></div><div class="seg" style="align-self:flex-start;margin-top:10px">' +
+          '<div class="set-row" style="flex-direction:column;align-items:stretch"><div class="set-label">' + icon('right') + '<span class="set-label-txt">切题方式<span class="set-desc">选择点击底部按钮、左右滑动屏幕切题（滑动超过页面宽度的 50% 松手切换，未超过自动回弹），或两种方式同时使用</span></span></div><div class="seg" style="align-self:flex-start;margin-top:10px">' +
             '<button class="' + (normNavMode(settings.navMode) === 'button' ? 'on' : '') + '" data-act="set-navmode" data-v="button">仅按钮</button>' +
             '<button class="' + (normNavMode(settings.navMode) === 'swipe' ? 'on' : '') + '" data-act="set-navmode" data-v="swipe">仅滑动</button>' +
             '<button class="' + (normNavMode(settings.navMode) === 'both' ? 'on' : '') + '" data-act="set-navmode" data-v="both">按钮+滑动</button>' +
@@ -3309,16 +3309,17 @@
       }
     }
   }
-  function snapBackSwipeStage(stage) {
+  function snapBackSwipeStage(stage, ms) {
     if (!stage) return;
     if (stage.classList) stage.classList.remove('swipe-dragging');
-    stage.style.transition = 'transform .26s cubic-bezier(.22,.8,.26,1)';
+    var dur = Math.max(140, Math.min(280, Math.round(ms || 260)));
+    stage.style.transition = 'transform ' + dur + 'ms cubic-bezier(.22,.8,.26,1)';
     stage.style.transform = 'translate3d(0,0,0)';
     swipeSnapTimer = setTimeout(function () {
       swipeSnapTimer = null;
       resetSwipeStage(stage);
       clearSwipeNeighbors();
-    }, 280);
+    }, dur + 20);
   }
   document.addEventListener('touchstart', function (e) {
     swipeTracking = false;
@@ -3382,27 +3383,31 @@
     if (!swipeAllowed() || !e.changedTouches || !e.changedTouches.length) {
       resetSwipeStage(stage); clearSwipeNeighbors(); return;
     }
-    var fire = dir !== 0 && dt <= 900 && Math.abs(rawDx) >= 60 && Math.abs(rawDx) >= Math.abs(dy) * 1.5;
+    var w = stage.offsetWidth || 340;
+    // 切换阈值：横向滑动距离必须超过当前页面宽度的一半（50%），否则回弹；不再用短距离快滑触发
+    var passedHalf = Math.abs(rawDx) > w * 0.5 && Math.abs(rawDx) > Math.abs(dy) * 1.2;
+    var fire = dir !== 0 && passedHalf;
     if (!fire || (rawDx > 0 && session.idx === 0)) {
-      // 未达到切换阈值或已在第一题：平滑回弹
-      snapBackSwipeStage(stage);
+      // 未超过 50% 或已在第一题：按当前位置平滑回弹
+      snapBackSwipeStage(stage, 170 + Math.abs(rawDx) / w * 110);
       return;
     }
     var goNext = rawDx < 0;
     var hasNext = session.idx < session.qids.length - 1;
     var hasPrev = session.idx > 0;
-    var w = stage.offsetWidth || 340;
     if ((goNext && hasNext) || (!goNext && hasPrev)) {
       // 相邻题卡已在同屏候场：整条轨道平滑滑到相邻题卡的位置，随后无缝切换
       var shift = w + 14;
+      var remain = Math.max(0, shift - Math.abs(rawDx));
+      var dur = Math.max(140, Math.min(260, Math.round(140 + remain / shift * 120)));
       swipeAnimating = true;
-      stage.style.transition = 'transform .24s cubic-bezier(.22,.8,.26,1)';
+      stage.style.transition = 'transform ' + dur + 'ms cubic-bezier(.22,.8,.26,1)';
       stage.style.transform = 'translate3d(' + (goNext ? -shift : shift) + 'px,0,0)';
       swipeAnimTimer = setTimeout(function () {
         swipeAnimTimer = null;
         if (goNext) nextQuestion(); else prevQuestion();
         swipeAnimating = false;
-      }, 235);
+      }, dur + 5);
     } else {
       // 边界（最后一题继续左滑）：滑出后交卷/完成练习
       swipeAnimating = true;
