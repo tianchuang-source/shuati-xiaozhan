@@ -1663,7 +1663,7 @@
         '<input type="file" id="bgFileInput" accept="image/*" style="display:none">' +
         '<div class="set-block-title" style="padding-left:18px">答题</div>' +
         '<div class="set-group">' +
-          '<div class="set-row" style="flex-direction:column;align-items:stretch"><div class="set-label">' + icon('right') + '<span class="set-label-txt">切题方式<span class="set-desc">选择点击底部按钮、左右滑动屏幕切题（滑动超过页面宽度的 50% 松手切换，未超过自动回弹），或两种方式同时使用</span></span></div><div class="seg" style="align-self:flex-start;margin-top:10px">' +
+          '<div class="set-row" style="flex-direction:column;align-items:stretch"><div class="set-label">' + icon('right') + '<span class="set-label-txt">切题方式<span class="set-desc">选择点击底部按钮、左右滑动屏幕切题（滑动超过页面宽度 50% 或快速轻扫 ≥55px 松手切换，否则自动回弹），或两种方式同时使用</span></span></div><div class="seg" style="align-self:flex-start;margin-top:10px">' +
             '<button class="' + (normNavMode(settings.navMode) === 'button' ? 'on' : '') + '" data-act="set-navmode" data-v="button">仅按钮</button>' +
             '<button class="' + (normNavMode(settings.navMode) === 'swipe' ? 'on' : '') + '" data-act="set-navmode" data-v="swipe">仅滑动</button>' +
             '<button class="' + (normNavMode(settings.navMode) === 'both' ? 'on' : '') + '" data-act="set-navmode" data-v="both">按钮+滑动</button>' +
@@ -3384,11 +3384,14 @@
       resetSwipeStage(stage); clearSwipeNeighbors(); return;
     }
     var w = stage.offsetWidth || 340;
-    // 切换阈值：横向滑动距离必须超过当前页面宽度的一半（50%），否则回弹；不再用短距离快滑触发
-    var passedHalf = Math.abs(rawDx) > w * 0.5 && Math.abs(rawDx) > Math.abs(dy) * 1.2;
-    var fire = dir !== 0 && passedHalf;
+    var absDx = Math.abs(rawDx);
+    var horizontal = absDx > Math.abs(dy) * 1.2;
+    // 两种触发方式：① 横向滑动距离超过页面宽度 50%；② 快速轻扫（≤300ms）且横向距离 ≥ 55px
+    var passedHalf = absDx > w * 0.5 && horizontal;
+    var fastFlick = dt <= 300 && absDx >= 55 && horizontal;
+    var fire = dir !== 0 && (passedHalf || fastFlick);
     if (!fire || (rawDx > 0 && session.idx === 0)) {
-      // 未超过 50% 或已在第一题：按当前位置平滑回弹
+      // 既不满足「超过 50%」也不满足「快速轻扫 ≥55px」或已在第一题：按当前位置平滑回弹
       snapBackSwipeStage(stage, 170 + Math.abs(rawDx) / w * 110);
       return;
     }
