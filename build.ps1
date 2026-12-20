@@ -58,7 +58,7 @@ Write-Host "[1/7] aapt2 compile resources"
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
 
 Write-Host "[2/7] aapt2 link (build base apk with assets)"
-& "$BT\aapt2.exe" link -o "$BUILD\base.apk" -I "$ANDROID_JAR" --manifest "$APP\AndroidManifest.xml" "$BUILD\compiled.zip" -A "$APP\assets" --min-sdk-version 24 --target-sdk-version 34 --version-code $versionCode --version-name $versionName
+& "$BT\aapt2.exe" link -o "$BUILD\base.apk" -I "$ANDROID_JAR" --manifest "$APP\AndroidManifest.xml" "$BUILD\compiled.zip" -A "$APP\assets" --min-sdk-version 21 --target-sdk-version 34 --version-code $versionCode --version-name $versionName
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 Write-Host "[3/7] javac"
@@ -69,7 +69,7 @@ if ($LASTEXITCODE -ne 0) { throw 'javac failed' }
 Write-Host "[4/7] d8 (dex)"
 $classes = Get-ChildItem -LiteralPath "$BUILD\classes" -Recurse -Filter *.class | ForEach-Object { $_.FullName }
 $quotedClasses = ($classes | ForEach-Object { "`"$_`"" }) -join ' '
-$d8args = "`"$BT\d8.bat`" --release --lib `"$ANDROID_JAR`" --min-api 24 --output `"$BUILD\dex`" $quotedClasses"
+$d8args = "`"$BT\d8.bat`" --release --lib `"$ANDROID_JAR`" --min-api 21 --output `"$BUILD\dex`" $quotedClasses"
 cmd /c $d8args
 if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
 

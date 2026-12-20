@@ -7,12 +7,15 @@
 package com.quiz.finalprep;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -23,18 +26,23 @@ import android.util.Base64;
 import android.util.Xml;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.xmlpull.v1.XmlPullParser;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -43,7 +51,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -53,6 +65,11 @@ public class MainActivity extends Activity {
     private static final int REQ_BACKUP_SAVE = 1002;
     private static final int REQ_BACKUP_OPEN = 1003;
     private static final int REQ_BG_IMAGE = 1004;
+    private static final int REQ_IMAGES = 1005;
+
+    private static final String APP_HOST = "appassets.local";
+    private static final String APP_BASE = "https://" + APP_HOST + "/";
+    private static final int MAX_PICK_IMAGES = 9;
 
     private WebView webView;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -63,20 +80,31 @@ public class MainActivity extends Activity {
     private volatile String pendingImport = "";
     private volatile String pendingImportError = "";
     private volatile String pendingBgImage = "";
+    private volatile String pendingImagesJson = "[]";
+    private volatile String pendingImagesError = "";
     private String pendingBackupJson = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().setStatusBarColor(0xFF4C7DF6);
+        // 横屏/平板时内容延伸到刘海区域，由网页 safe-area 内边距避让
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                getWindow().setAttributes(lp);
+            } catch (Throwable ignored) {
+            }
+        }
 
         webView = new WebView(this);
         webView.setBackgroundColor(0xFFFFFFFF);
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
         s.setTextZoom(100);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
@@ -86,12 +114,72 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return true; // 仅加载本地 assets，拦截外部跳转
+                // 仅允许本地虚拟源 https://appassets.local/，拦截外部跳转
+                return url == null || !url.startsWith(APP_BASE);
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request == null ? null : request.getUrl();
+                if (uri != null && APP_HOST.equals(uri.getHost())) {
+                    return serveAsset(uri);
+                }
+                return null;
             }
         });
         webView.addJavascriptInterface(new Bridge(), "Android");
         setContentView(webView);
-        webView.loadUrl("file:///android_asset/index.html");
+        // 使用本地 HTTPS 虚拟源加载 assets：保证离线 OCR 的 Worker / WASM / fetch 同源可用
+        webView.loadUrl(APP_BASE + "index.html");
+    }
+
+    // 把 https://appassets.local/xxx 映射到 APK assets/xxx（不访问网络）
+    private WebResourceResponse serveAsset(Uri uri) {
+        String path = uri.getPath();
+        if (path == null) path = "/index.html";
+        path = Uri.decode(path);
+        while (path.startsWith("/")) path = path.substring(1);
+        if (path.isEmpty()) path = "index.html";
+        if (path.contains("..")) return assetNotFound();
+        try {
+            InputStream in = getAssets().open(path);
+            String mime = guessMime(path);
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            if (path.startsWith("vendor/")) {
+                headers.put("Cache-Control", "public, max-age=604800");
+            } else {
+                headers.put("Cache-Control", "no-cache");
+            }
+            boolean text = mime.startsWith("text/") || "application/javascript".equals(mime) || "application/json".equals(mime);
+            return new WebResourceResponse(mime, text ? "utf-8" : null, 200, "OK", headers, in);
+        } catch (Exception e) {
+            return assetNotFound();
+        }
+    }
+
+    private WebResourceResponse assetNotFound() {
+        try {
+            return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null,
+                    new ByteArrayInputStream("Not Found".getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String guessMime(String path) {
+        String p = path.toLowerCase(Locale.ROOT);
+        if (p.endsWith(".html") || p.endsWith(".htm")) return "text/html";
+        if (p.endsWith(".js")) return "application/javascript";
+        if (p.endsWith(".css")) return "text/css";
+        if (p.endsWith(".json")) return "application/json";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
+        if (p.endsWith(".webp")) return "image/webp";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".wasm")) return "application/wasm";
+        if (p.endsWith(".gz")) return "application/octet-stream";
+        return "application/octet-stream";
     }
 
     private void callJs(final String js) {
@@ -276,6 +364,26 @@ public class MainActivity extends Activity {
         public String getBgImage() {
             return pendingBgImage;
         }
+
+        @JavascriptInterface
+        public void pickImages() {
+            ui.post(new Runnable() {
+                @Override
+                public void run() {
+                    openImagePicker();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getPickedImages() {
+            return pendingImagesJson;
+        }
+
+        @JavascriptInterface
+        public String getPickedImagesError() {
+            return pendingImagesError;
+        }
     }
 
     private File storeFile(String key) {
@@ -393,6 +501,53 @@ public class MainActivity extends Activity {
             }).start();
             return;
         }
+        if (requestCode == REQ_IMAGES) {
+            List<Uri> pickedUris = new ArrayList<>();
+            if (resultCode == RESULT_OK && data != null) {
+                ClipData clip = data.getClipData();
+                if (clip != null) {
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        Uri u = clip.getItemAt(i).getUri();
+                        if (u != null) pickedUris.add(u);
+                    }
+                } else if (data.getData() != null) {
+                    pickedUris.add(data.getData());
+                }
+            }
+            if (pickedUris.isEmpty()) {
+                pendingImagesJson = "[]";
+                pendingImagesError = "";
+                callJs("window.__onImagesPicked && window.__onImagesPicked()");
+                return;
+            }
+            final List<Uri> useUris = new ArrayList<>(pickedUris.subList(0, Math.min(MAX_PICK_IMAGES, pickedUris.size())));
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    JSONArray arr = new JSONArray();
+                    int failed = 0;
+                    for (int i = 0; i < useUris.size(); i++) {
+                        Uri u = useUris.get(i);
+                        String url = uriToImageDataUrl(u, 1600, 85, 2500 * 1024);
+                        if (url == null) {
+                            failed++;
+                            continue;
+                        }
+                        try {
+                            JSONObject o = new JSONObject();
+                            o.put("name", queryDisplayName(u));
+                            o.put("data", url);
+                            arr.put(o);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    pendingImagesJson = arr.toString();
+                    pendingImagesError = arr.length() == 0 ? "图片读取失败，请换一张图片重试" : "";
+                    callJs("window.__onImagesPicked && window.__onImagesPicked()");
+                }
+            }).start();
+            return;
+        }
         if (requestCode == REQ_BACKUP_OPEN) {
             if (resultCode != RESULT_OK || data == null || data.getData() == null) {
                 return;
@@ -418,7 +573,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ================= 背景图片选择 =================
+    // ================= 背景图片 / 图片导入选择 =================
     private void openBgImagePicker() {
         try {
             Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
@@ -431,9 +586,33 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 图片识别导入：一次最多选 9 张，支持相册多选
+    private void openImagePicker() {
+        pendingImagesJson = "[]";
+        pendingImagesError = "";
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    "image/png", "image/jpeg", "image/webp", "image/bmp", "image/gif"
+            });
+            startActivityForResult(Intent.createChooser(intent, "选择图片（最多 " + MAX_PICK_IMAGES + " 张）"), REQ_IMAGES);
+        } catch (Exception e) {
+            pendingImagesJson = "[]";
+            pendingImagesError = "无法打开图片选择器";
+            callJs("window.__onImagesPicked && window.__onImagesPicked()");
+        }
+    }
+
     // 读取相册图片并压缩为最长边 1400 的 JPEG，返回 data URL（自动处理 EXIF 旋转）
     private String uriToBgDataUrl(Uri uri) {
-        final int maxSide = 1400;
+        return uriToImageDataUrl(uri, 1400, 82, 2 * 1024 * 1024);
+    }
+
+    // 读取相册图片，按最长边缩放并压缩成 JPEG data URL（兼容 Android 5.0+，自动处理 EXIF 旋转）
+    private String uriToImageDataUrl(Uri uri, int maxSide, int quality, int maxBytes) {
         Bitmap bmp = null;
         if (Build.VERSION.SDK_INT >= 28) {
             try {
@@ -480,19 +659,60 @@ public class MainActivity extends Activity {
                         bmp = scaled;
                     }
                 }
+                if (Build.VERSION.SDK_INT >= 24) bmp = applyExifOrientation(uri, bmp);
             } catch (Throwable ignored) {
                 return null;
             }
         }
+        if (bmp == null) return null;
         try {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            bmp.compress(Bitmap.CompressFormat.JPEG, 82, bos);
-            bmp.recycle();
+            bmp.compress(Bitmap.CompressFormat.JPEG, quality, bos);
             byte[] bytes = bos.toByteArray();
-            if (bytes.length == 0 || bytes.length > 2 * 1024 * 1024) return null;
+            if (bytes.length > maxBytes && quality > 70) {
+                bos.reset();
+                bmp.compress(Bitmap.CompressFormat.JPEG, 72, bos);
+                bytes = bos.toByteArray();
+            }
+            bmp.recycle();
+            if (bytes.length == 0 || bytes.length > maxBytes) return null;
             return "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
         } catch (Throwable ignored) {
+            try { if (bmp != null && !bmp.isRecycled()) bmp.recycle(); } catch (Exception ignored2) {}
             return null;
+        }
+    }
+
+    // Android 7.0~8.1 的 BitmapFactory 不会自动应用 EXIF 旋转，这里手动纠正
+    private Bitmap applyExifOrientation(Uri uri, Bitmap bmp) {
+        if (bmp == null || Build.VERSION.SDK_INT < 24) return bmp;
+        InputStream in = null;
+        try {
+            in = getContentResolver().openInputStream(uri);
+            if (in == null) return bmp;
+            ExifInterface exif = new ExifInterface(in);
+            int ori = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+            Matrix m = new Matrix();
+            if (ori == ExifInterface.ORIENTATION_ROTATE_90) m.postRotate(90);
+            else if (ori == ExifInterface.ORIENTATION_ROTATE_180) m.postRotate(180);
+            else if (ori == ExifInterface.ORIENTATION_ROTATE_270) m.postRotate(270);
+            else if (ori == ExifInterface.ORIENTATION_FLIP_HORIZONTAL) m.postScale(-1, 1);
+            else if (ori == ExifInterface.ORIENTATION_FLIP_VERTICAL) m.postScale(1, -1);
+            else if (ori == ExifInterface.ORIENTATION_TRANSPOSE) { m.postRotate(90); m.postScale(-1, 1); }
+            else if (ori == ExifInterface.ORIENTATION_TRANSVERSE) { m.postRotate(270); m.postScale(-1, 1); }
+            if (m.isIdentity()) return bmp;
+            Bitmap rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+            if (rotated != bmp) {
+                bmp.recycle();
+                return rotated;
+            }
+            return bmp;
+        } catch (Throwable ignored) {
+            return bmp;
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Exception ignored) {}
+            }
         }
     }
 

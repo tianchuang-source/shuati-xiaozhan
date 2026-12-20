@@ -10,6 +10,7 @@
 
   var Android = window.Android || null;
   var Parser = window.QSParser;
+  var QSOcr = window.QSOcr || null;
   var TYPE_NAMES = Parser.TYPE_NAMES;
   var TYPE_SHORT = Parser.TYPE_SHORT;
   var TYPE_ORDER = ['single', 'multi', 'judge', 'short', 'calc'];
@@ -117,8 +118,62 @@
         else localStorage.setItem('qs_' + key, s);
         return true;
       } catch (e) { toast('保存失败：存储空间不足'); return false; }
+    },
+    del: function (key) {
+      try {
+        if (Android && Android.putStore) { Android.putStore(key, 'null'); }
+        else localStorage.removeItem('qs_' + key);
+        return true;
+      } catch (e) { return false; }
     }
   };
+
+  // 题目配图单独存入 img_ 前缀的存储键，db 只保存图片 ID，避免每次保存题库都重写大段图片数据
+  function newImageId() {
+    return 'img' + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36);
+  }
+  function saveImageData(dataUrl) {
+    if (!dataUrl || dataUrl.indexOf('data:image/') !== 0) return '';
+    var id = newImageId();
+    if (!Store.set('img_' + id, dataUrl)) return '';
+    return id;
+  }
+  function imageSrc(id) {
+    if (!id) return '';
+    if (String(id).indexOf('data:image/') === 0) return String(id);
+    var s = Store.get('img_' + id);
+    return (typeof s === 'string' && s.indexOf('data:image/') === 0) ? s : '';
+  }
+  function collectImageIds() {
+    var set = {};
+    db.banks.forEach(function (b) {
+      (b.questions || []).forEach(function (q) {
+        if (Array.isArray(q.images)) q.images.forEach(function (id) { if (id && String(id).indexOf('data:') !== 0) set[id] = 1; });
+      });
+    });
+    return set;
+  }
+  // 清理已经不存在的题目所引用的图片文件，释放本机空间
+  function pruneImages(oldIds) {
+    if (!oldIds) return;
+    var now = collectImageIds();
+    for (var id in oldIds) { if (!now[id]) Store.del('img_' + id); }
+  }
+  function exportPayload() {
+    var images = {}, seen = {};
+    db.banks.forEach(function (b) {
+      (b.questions || []).forEach(function (q) {
+        if (!Array.isArray(q.images)) return;
+        q.images.forEach(function (id) {
+          if (!id || seen[id] || String(id).indexOf('data:') === 0) return;
+          seen[id] = 1;
+          var d = Store.get('img_' + id);
+          if (typeof d === 'string' && d.indexOf('data:image/') === 0) images[id] = d;
+        });
+      });
+    });
+    return JSON.stringify({ app: '刷题小栈', version: 1, banks: db.banks, images: images });
+  }
 
   var db = Store.get('db');
   if (!db || !Array.isArray(db.banks)) db = { banks: [] };
@@ -239,6 +294,7 @@
     if (body) body.scrollTop = 0;
   }
   function closeModal() {
+    if (modalRoot.querySelector && modalRoot.querySelector('.img-import-box')) imgImport = null;
     modalRoot.classList.remove('open');
     modalRoot.innerHTML = '';
     modalOpen = false;
@@ -314,7 +370,7 @@
       cards = '<div class="empty">' +
         '<div class="e-ico">' + icon('book') + '</div>' +
         '<div class="e-title">还没有题库</div>' +
-        '<div class="e-desc">点击上方「导入 Word 题库」，选择 .docx 文件，自动识别题目、答案和解析，整理成单选、多选、判断、简答、计算五类题。</div>' +
+        '<div class="e-desc">点击上方「导入 Word 题库」选择 .docx 文件，或点「图片识别导入」选择题目截图；自动识别题目、答案和解析，整理成单选、多选、判断、简答、计算五类题。</div>' +
         '</div>';
     } else {
       db.banks.forEach(function (b) {
@@ -332,12 +388,13 @@
           '<button class="bank-menu" data-act="bank-menu" data-id="' + esc(b.id) + '">⋯</button>' +
           '</div>';
       });
+      cards = '<div class="bank-list">' + cards + '</div>';
     }
     return '<div class="page home">' +
       '<div class="scroll-root" data-scrollkey="home" style="flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch">' +
         '<div class="home-hero">' +
           '<div class="hero-top">' +
-            '<div><div class="hero-title">刷题小栈</div><div class="hero-sub">导入 Word 题库 · 自动整理 · 考前高效刷题</div></div>' +
+            '<div><div class="hero-title">刷题小栈</div><div class="hero-sub">导入 Word / 图片题库 · 自动整理 · 考前高效刷题</div></div>' +
             '<button class="hero-gear" data-act="open-settings">' + icon('gear') + '</button>' +
           '</div>' +
           '<div class="hero-stats">' +
@@ -345,17 +402,20 @@
             '<div class="hero-stat"><b>' + totalQ + '</b><span>题目总数</span></div>' +
             '<div class="hero-stat"><b>' + doneQ + '</b><span>已练题数</span></div>' +
           '</div>' +
-          '<button class="import-btn" data-act="import">' + icon('plus') + ' 导入 Word 题库 (.docx)</button>' +
+          '<div class="import-row">' +
+            '<button class="import-btn" data-act="import">' + icon('plus') + ' 导入 Word 题库 (.docx)</button>' +
+            '<button class="import-btn alt" data-act="import-images">' + icon('image') + ' 图片识别导入</button>' +
+          '</div>' +
         '</div>' +
         '<div class="home-body">' +
           '<div class="sec-title">我的题库 <small>' + (totalBanks ? '共 ' + totalBanks + ' 个' : '') + '</small></div>' +
           cards +
           '<div class="tips-card" data-act="show-help">' +
             '<div class="t-ico">' + icon('bulb') + '</div>' +
-            '<div style="flex:1"><b style="color:var(--text)">Word 题库有什么格式要求？</b><br>支持常见试卷排版，查看格式说明与示例</div>' +
+            '<div style="flex:1"><b style="color:var(--text)">题库怎么导入？图片也能识别吗？</b><br>查看 Word 格式说明与图片识别导入方法</div>' +
             '<div class="t-arrow">' + icon('right') + '</div>' +
           '</div>' +
-          '<div class="home-foot">所有数据仅保存在本机，离线可用<br>导入 .docx 题库文件即可开始刷题</div>' +
+          '<div class="home-foot">所有数据仅保存在本机，离线可用<br>支持 .docx 题库与题目截图识别，配图自动挂到对应题目</div>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -374,7 +434,7 @@
     var C = 2 * Math.PI * 38;
     var off = C * (1 - pct / 100);
 
-    return '<div class="page with-tabbar">' +
+    return '<div class="page with-tabbar detail-page">' +
       '<div class="scroll-root" data-scrollkey="detail:' + esc(bank.id) + '" style="flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch">' +
         '<div class="detail-hero">' +
           '<div class="hero-bar">' +
@@ -401,6 +461,11 @@
             '<div class="search-input">' + icon('search') + '<input id="searchInput" type="search" placeholder="请输入题干关键词" autocomplete="off"></div>' +
             '<button class="search-btn" data-act="search-detail">搜索</button>' +
           '</div>' +
+          '<button class="img-import-entry" data-act="import-images" data-bank="' + esc(bank.id) + '">' +
+            '<span class="iie-ico">' + icon('image') + '</span>' +
+            '<span class="iie-main"><b>图片识别导入</b><small>题目截图自动转文字，配图自动挂到对应题目</small></span>' +
+            '<span class="iie-arrow">' + icon('right') + '</span>' +
+          '</button>' +
           '<div class="grid4">' +
             '<button class="gcard gc-exam" data-act="start-mode" data-mode="exam"><span class="gc-ic">' + icon('exam') + '</span><h3>模拟考试</h3></button>' +
             '<button class="gcard gc-wrong" data-act="start-mode" data-mode="wrong"><span class="gc-ic">' + icon('xCircle') + '</span><h3>错题本</h3><span class="gc-sub">' + wrongN + ' 道</span></button>' +
@@ -741,7 +806,7 @@
     var ans;
     if (Array.isArray(q.answer)) ans = q.answer.map(function (k) { return map[k]; }).filter(Boolean).sort();
     else ans = map[q.answer] || q.answer;
-    return { id: q.id, type: q.type, chapter: q.chapter, stem: q.stem, options: opts, answer: ans, hasAnswer: q.hasAnswer, analysis: q.analysis, fill: q.fill };
+    return { id: q.id, type: q.type, chapter: q.chapter, stem: q.stem, options: opts, answer: ans, hasAnswer: q.hasAnswer, analysis: q.analysis, fill: q.fill, images: q.images };
   }
 
   function startExam(bank, cfg) {
@@ -1060,7 +1125,25 @@
       (q.chapter ? '<span class="q-chapter">' + esc(q.chapter) + '</span>' : '') +
       '</div>' +
       '<div class="q-stem">' + esc(q.stem) + '</div>' +
+      qFiguresHtml(q) +
       bodyHtml;
+  }
+
+  // 题卡配图（点击可放大查看）
+  function qFiguresHtml(q) {
+    if (!q || !Array.isArray(q.images) || !q.images.length) return '';
+    var imgs = [];
+    for (var i = 0; i < q.images.length; i++) {
+      var src = imageSrc(q.images[i]);
+      if (src) imgs.push(src);
+    }
+    if (!imgs.length) return '';
+    var html = '<div class="q-figures">';
+    for (var j = 0; j < imgs.length; j++) {
+      html += '<button class="q-figure" data-act="zoom-fig" data-idx="' + j + '" aria-label="查看题目配图 ' + (j + 1) + '">' +
+        '<img src="' + esc(imgs[j]) + '" alt="题目配图 ' + (j + 1) + '"></button>';
+    }
+    return html + '</div>';
   }
 
   function viewQuiz(route) {
@@ -1367,8 +1450,16 @@
         var q = getQ(bank, qid); if (!q) return;
         var g = lr.selfGrades[qid];
         var ansText = q.hasAnswer ? q.answer : '（本题库未提供参考答案）';
+        var sgImg = '';
+        if (Array.isArray(q.images)) {
+          for (var qi2 = 0; qi2 < q.images.length; qi2++) {
+            var sgi = imageSrc(q.images[qi2]);
+            if (sgi) { sgImg += '<div class="sg-fig"><img src="' + esc(sgi) + '" alt="题目配图"></div>'; }
+          }
+        }
         html += '<div class="sg-item">' +
           '<div class="sg-stem">' + esc(q.stem.length > 110 ? q.stem.slice(0, 110) + '…' : q.stem) + '</div>' +
+          sgImg +
           '<div class="sg-ans"><b>参考答案：</b>' + esc(ansText) + '</div>' +
           '<div class="sg-btns">' +
             '<button class="ok ' + (g === true ? 'on' : '') + '" data-act="result-self" data-qid="' + esc(qid) + '" data-ok="1">' + icon('check') + ' 自评正确</button>' +
@@ -1502,7 +1593,7 @@
         '</div>' +
         (bg ? '<div class="bg-dim-row"><span>背景遮罩</span><input type="range" id="bgDimRange" min="30" max="95" step="1" value="' + dimPct + '"><b id="bgDimVal">' + dimPct + '%</b></div>' : '') +
       '</div>';
-    return '<div class="page">' +
+    return '<div class="page settings-page">' +
       '<div class="sub-header"><button class="icon-btn" data-act="back">' + icon('back') + '</button><div class="sh-title">设置与主题</div></div>' +
       '<div class="page-scroll scroll-root" data-scrollkey="settings">' +
         '<div class="set-block-title" style="padding-left:18px">外观</div>' +
@@ -1534,12 +1625,12 @@
         '</div>' +
         '<div class="set-block-title" style="padding-left:18px">帮助</div>' +
         '<div class="set-group">' +
-          '<button class="set-action" data-act="show-help"><span class="sa-ico">' + icon('help') + ' Word 题库格式说明</span><span class="sa-arrow">' + icon('right') + '</span></button>' +
+          '<button class="set-action" data-act="show-help"><span class="sa-ico">' + icon('help') + ' 题库格式与图片识别说明</span><span class="sa-arrow">' + icon('right') + '</span></button>' +
         '</div>' +
         '<div class="about-box">' +
           '<div class="app-logo">' + icon('book') + '</div>' +
           '<b>刷题小栈 v1.0</b>' +
-          '纯离线运行 · 所有数据仅保存在本机<br>导入 Word(.docx) 题库，自动整理成五类题型' +
+          '纯离线运行 · 所有数据仅保存在本机<br>支持导入 Word(.docx) 与图片识别，自动整理成五类题型' +
           '<div class="about-copy">© 2026 天窗tianchuang · 保留所有权利<br>源码公开，仅供个人学习，禁止商用<br>PolyForm Noncommercial License 1.0.0</div>' +
         '</div>' +
       '</div></div>';
@@ -1591,6 +1682,490 @@
     setBgImage(data);
   };
 
+  // ================= 图片识别导入（离线 OCR + 题目/配图自动分类） =================
+  var IMG_MAX_FILES = 9;
+  var imagePickPurpose = '';   // 'import' 图片导入 / 'edit' 纠错编辑添加配图
+  var imageImportBankId = '';  // 从题库详情进入时默认导入到该题库
+  var imgImport = null;        // 当前图片导入预览状态
+
+  function startImageImport(bankId) {
+    if (!QSOcr || typeof window.Tesseract === 'undefined') { toast('图片识别模块未加载，请更新 App 后重试'); return; }
+    imagePickPurpose = 'import';
+    imageImportBankId = bankId || '';
+    if (Android && Android.pickImages) { Android.pickImages(); return; }
+    var inp = document.getElementById('imageImportInput');
+    if (inp) { inp.value = ''; inp.click(); return; }
+    toast('当前环境无法选择图片');
+  }
+
+  // 浏览器端 / 预览模式：把选中的 File 读成 data URL
+  function readImageFiles(files, cb) {
+    var arr = [];
+    if (!files || !files.length) { cb([]); return; }
+    var list = Array.prototype.slice.call(files, 0, IMG_MAX_FILES);
+    if (files.length > IMG_MAX_FILES) toast('一次最多识别 ' + IMG_MAX_FILES + ' 张，已取前 ' + IMG_MAX_FILES + ' 张');
+    var result = new Array(list.length), left = list.length;
+    function done() { left--; if (left <= 0) { for (var i = 0; i < result.length; i++) if (result[i]) arr.push(result[i]); cb(arr); } }
+    list.forEach(function (f, i) {
+      if (!/^image\//.test(f.type || '') && !/\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name || '')) { done(); return; }
+      var rd = new FileReader();
+      rd.onload = function () { result[i] = { name: f.name || ('图片' + (i + 1)), data: String(rd.result || '') }; done(); };
+      rd.onerror = function () { done(); };
+      rd.readAsDataURL(f);
+    });
+  }
+
+  function showOcrProgressModal() {
+    var inner = '<div class="modal-box ocr-prog-box">' +
+      '<div class="ocr-prog">' +
+        '<div class="ocr-prog-ico">' + icon('image') + '</div>' +
+        '<div class="ocr-prog-title" id="ocrProgTitle">正在准备离线识别引擎…</div>' +
+        '<div class="ocr-prog-sub" id="ocrProgSub">首次识别需加载中英文模型（约 2~5 秒），之后会更快</div>' +
+        '<div class="ocr-prog-track"><i id="ocrProgBar" style="width:6%"></i></div>' +
+        '<div class="ocr-prog-tip">' + icon('shield') + ' 纯离线识别，图片不会上传到网络</div>' +
+      '</div></div>';
+    openModal(inner, { maskClose: false });
+  }
+  function setOcrProgress(frac, title, sub) {
+    var bar = document.getElementById('ocrProgBar');
+    var t = document.getElementById('ocrProgTitle');
+    var s = document.getElementById('ocrProgSub');
+    if (bar) bar.style.width = Math.max(4, Math.min(100, Math.round((frac || 0) * 100))) + '%';
+    if (t && title) t.textContent = title;
+    if (s && sub) s.textContent = sub;
+  }
+
+  function handlePickedImages(list, bankId) {
+    if (!QSOcr) { toast('图片识别模块未加载'); return; }
+    var arr = [];
+    if (list && list.length) {
+      for (var i = 0; i < list.length && i < IMG_MAX_FILES; i++) {
+        var o = list[i];
+        if (o && typeof o.data === 'string' && o.data.indexOf('data:image/') === 0) arr.push({ name: String(o.name || ('图片' + (i + 1))), data: o.data });
+      }
+    }
+    if (!arr.length) { toast('没有可识别的图片'); return; }
+    var total = arr.length;
+    showOcrProgressModal();
+    var items = [], idx = 0;
+    function step() {
+      if (idx >= total) {
+        var okItems = items.filter(function (x) { return x.kind !== 'error'; });
+        var errCount = items.length - okItems.length;
+        if (!okItems.length) { closeModal(); toast('图片识别失败，请换一张清晰的图片重试'); return; }
+        imgImport = {
+          items: okItems,
+          targetBankId: (bankId && getBank(bankId)) ? bankId : '',
+          defaultNewName: '图片题库 ' + fmtDate(Date.now()) + ' ' + fmtTime(Date.now())
+        };
+        autoAssignFigures(imgImport);
+        closeModal();
+        if (errCount) toast('有 ' + errCount + ' 张图片识别失败，已跳过');
+        renderImageImportPreview();
+        return;
+      }
+      var cur = arr[idx];
+      setOcrProgress(Math.max(0.04, idx / total), '正在识别第 ' + (idx + 1) + ' / ' + total + ' 张…', cur.name);
+      QSOcr.recognize(cur.data, function (m) {
+        if (m && m.status === 'recognizing text') {
+          var frac = (idx + (m.progress || 0)) / total;
+          setOcrProgress(frac, '正在识别第 ' + (idx + 1) + ' / ' + total + ' 张（' + Math.round((m.progress || 0) * 100) + '%）', cur.name);
+        } else if (m && m.status) {
+          var map = { 'loading tesseract core': '正在加载识别核心…', 'initializing tesseract': '正在初始化识别引擎…', 'loading language traineddata': '正在加载中英文语言模型…', 'initializing api': '正在准备识别…' };
+          setOcrProgress(Math.max(0.04, idx / total), map[m.status] || '正在加载离线识别引擎…', '首次识别约 2~5 秒，之后会更快');
+        }
+      }).then(function (rawText) {
+        var a = QSOcr.analyze(rawText);
+        var kind = a.kind, questions = a.questions || [], ocrText = a.normalized || '';
+        if (kind === 'question' && !questions.length) { kind = 'figure'; questions = []; }
+        if (!ocrText) { kind = 'figure'; questions = []; }
+        items.push({
+          id: 'ii' + Date.now().toString(36) + '_' + idx + '_' + Math.floor(Math.random() * 1000).toString(36),
+          name: cur.name, data: cur.data, kind: kind, ocrText: ocrText, questions: questions,
+          confidence: a.confidence || 0.7, reasons: a.reasons || [], figureLabel: a.figureLabel || null,
+          targetKey: '', autoTarget: '', qKeys: [], error: ''
+        });
+        idx++;
+        setTimeout(step, 20);
+      }).catch(function (err) {
+        items.push({
+          id: 'ii' + Date.now().toString(36) + '_' + idx + '_' + Math.floor(Math.random() * 1000).toString(36),
+          name: cur.name, data: cur.data, kind: 'error', ocrText: '', questions: [], confidence: 0,
+          reasons: [], figureLabel: null, targetKey: '', autoTarget: '', qKeys: [],
+          error: (err && err.message) ? err.message : '识别失败'
+        });
+        idx++;
+        setTimeout(step, 20);
+      });
+    }
+    setTimeout(step, 60);
+  }
+
+  // 原生端回调：返回用户选择/拍摄的图片（data URL 列表）
+  window.__onImagesPicked = function () {
+    var purpose = imagePickPurpose; imagePickPurpose = '';
+    var bankId = imageImportBankId; imageImportBankId = '';
+    var list = [], err = '';
+    try {
+      if (Android) {
+        err = Android.getPickedImagesError ? (Android.getPickedImagesError() || '') : '';
+        var s = Android.getPickedImages ? (Android.getPickedImages() || '[]') : '[]';
+        try { list = JSON.parse(s) || []; } catch (e2) { list = []; }
+      }
+    } catch (e) { list = []; err = '读取图片失败'; }
+    if (purpose === 'edit') {
+      if (!list.length) { if (err) toast(err); return; }
+      handleEditImagePicked(list[0]);
+      return;
+    }
+    if (err) { toast(err); return; }
+    if (!list.length) return; // 用户取消选择
+    handlePickedImages(list, bankId);
+  };
+
+  function handleEditImagePicked(item) {
+    if (!item || !editing || !item.data) return;
+    if (!Array.isArray(editing.images)) editing.images = [];
+    if (editing.images.length >= 4) { toast('最多添加 4 张配图'); return; }
+    readEditForm();
+    QSOcr.shrinkImage(item.data, 1200, 0.8).then(function (compressed) {
+      var id = saveImageData(compressed);
+      if (!id) { toast('图片保存失败，可能本机存储空间不足'); return; }
+      if (!editing) return;
+      if (!Array.isArray(editing.images)) editing.images = [];
+      editing.images.push(id);
+      renderEditModal();
+      toast('配图已添加，记得点「保存修改」');
+    }, function () { toast('图片处理失败，请换一张试试'); });
+  }
+
+  // 给识别出的题目分配临时键，供配图关联选择
+  function tempQuestionMap(st) {
+    var map = [];
+    st.items.forEach(function (it) {
+      it.qKeys = [];
+      if (it.kind !== 'question') return;
+      (it.questions || []).forEach(function (q, qi) {
+        var key = it.id + '_q' + qi;
+        it.qKeys.push(key);
+        var stem = String((q && q.stem) || '').replace(/\s+/g, ' ');
+        map.push({ key: key, itemId: it.id, qi: qi, q: q, label: '本题第 ' + (qi + 1) + ' 题：' + (stem.length > 24 ? stem.slice(0, 24) + '…' : stem) });
+      });
+    });
+    return map;
+  }
+
+  function autoAssignFigures(st) {
+    var map = tempQuestionMap(st);
+    var bank = st.targetBankId ? getBank(st.targetBankId) : null;
+    st.items.forEach(function (it, i) {
+      if (it.kind !== 'figure') { it.targetKey = ''; return; }
+      var target = '';
+      // 1) 图注编号匹配本次识别出的题目（如 配图“图1” → 题干含“如图1/图1”的题）
+      if (it.figureLabel && QSOcr) {
+        for (var m = 0; m < map.length; m++) {
+          if (QSOcr.figureMatchesQuestion(it.figureLabel, it.ocrText, map[m].q)) { target = map[m].key; break; }
+        }
+      }
+      // 2) 匹配目标题库中已有题目
+      if (!target && it.figureLabel && bank && QSOcr) {
+        for (var b = 0; b < bank.questions.length; b++) {
+          if (QSOcr.figureMatchesQuestion(it.figureLabel, it.ocrText, bank.questions[b])) { target = 'bk:' + bank.questions[b].id; break; }
+        }
+      }
+      // 3) 同批次中前面最近的题目
+      if (!target) {
+        for (var p = i - 1; p >= 0; p--) {
+          var pv = st.items[p];
+          if (pv.kind === 'question' && pv.qKeys && pv.qKeys.length) { target = pv.qKeys[pv.qKeys.length - 1]; break; }
+        }
+      }
+      // 4) 同批次中后面最近的题目
+      if (!target) {
+        for (var n = i + 1; n < st.items.length; n++) {
+          var nx = st.items[n];
+          if (nx.kind === 'question' && nx.qKeys && nx.qKeys.length) { target = nx.qKeys[0]; break; }
+        }
+      }
+      it.targetKey = target || '';
+      it.autoTarget = target || '';
+    });
+  }
+
+  function findImgItem(id) {
+    if (!imgImport) return null;
+    for (var i = 0; i < imgImport.items.length; i++) if (imgImport.items[i].id === id) return imgImport.items[i];
+    return null;
+  }
+
+  // 把预览弹窗里用户修改过的文字、目标题库、关联题目同步回 imgImport
+  function readImageImportPreview() {
+    if (!imgImport) return;
+    var sel = document.getElementById('imgImportBankSel');
+    if (sel) imgImport.targetBankId = sel.value || '';
+    var body = document.getElementById('imgImportBody');
+    if (!body) return;
+    imgImport.items.forEach(function (it) {
+      var ta = body.querySelector('[data-img-text="' + it.id + '"]');
+      if (ta) it.ocrText = ta.value;
+      var ts = body.querySelector('[data-img-target="' + it.id + '"]');
+      if (ts) it.targetKey = ts.value || '';
+    });
+  }
+
+  function targetOptionsHtml(st, it, map, bank) {
+    var html = '<option value="">请选择要挂载的题目…</option>';
+    if (map.length) {
+      html += '<optgroup label="本次识别出的题目">';
+      map.forEach(function (m) {
+        html += '<option value="' + esc(m.key) + '"' + (it.targetKey === m.key ? ' selected' : '') + '>' + esc(m.label) + '</option>';
+      });
+      html += '</optgroup>';
+    }
+    if (bank && bank.questions.length) {
+      html += '<optgroup label="已有题库「' + esc(bank.name.slice(0, 14)) + '」">';
+      bank.questions.forEach(function (q, qi) {
+        var key = 'bk:' + q.id;
+        var stem = String(q.stem || '').replace(/\s+/g, ' ');
+        html += '<option value="' + esc(key) + '"' + (it.targetKey === key ? ' selected' : '') + '>第 ' + (qi + 1) + ' 题：' + esc(stem.length > 24 ? stem.slice(0, 24) + '…' : stem) + '</option>';
+      });
+      html += '</optgroup>';
+    }
+    return html;
+  }
+
+  function renderImageImportPreview() {
+    var st = imgImport;
+    if (!st) { closeModal(); return; }
+    var map = tempQuestionMap(st);
+    var bank = st.targetBankId ? getBank(st.targetBankId) : null;
+    var qCount = 0, fCount = 0;
+    st.items.forEach(function (it) { if (it.kind === 'question') qCount += (it.questions || []).length; else if (it.kind === 'figure') fCount++; });
+
+    var bankOpts = '<option value=""' + (!st.targetBankId ? ' selected' : '') + '>新建题库：' + esc(st.defaultNewName) + '</option>';
+    db.banks.forEach(function (b) {
+      bankOpts += '<option value="' + esc(b.id) + '"' + (st.targetBankId === b.id ? ' selected' : '') + '>导入到已有题库：' + esc(b.name.slice(0, 20)) + '（' + b.questions.length + ' 题）</option>';
+    });
+
+    var cards = '';
+    st.items.forEach(function (it, idx) {
+      var num = idx + 1;
+      if (it.kind === 'question') {
+        var qs = it.questions || [];
+        var tc = { single: 0, multi: 0, judge: 0, short: 0, calc: 0 };
+        qs.forEach(function (q) { tc[q.type] = (tc[q.type] || 0) + 1; });
+        var parts = [];
+        TYPE_ORDER.forEach(function (t) { if (tc[t]) parts.push(TYPE_SHORT[t] + ' ' + tc[t]); });
+        cards += '<div class="img-item-card is-question">' +
+          '<div class="ii-head">' +
+            '<span class="ii-kind ii-q">' + icon('exam') + ' 完整题目</span>' +
+            '<span class="ii-conf">置信度 ' + Math.round((it.confidence || 0.8) * 100) + '%</span>' +
+            '<span class="ii-no">图片 ' + num + '</span>' +
+          '</div>' +
+          '<div class="ii-body">' +
+            '<img class="ii-thumb" src="' + esc(it.data) + '" alt="识别图片">' +
+            '<div class="ii-info">' +
+              '<div class="ii-name">' + esc(it.name) + '</div>' +
+              '<div class="ii-meta">将导入为 <b>' + qs.length + '</b> 道题' + (parts.length ? '（' + esc(parts.join(' · ')) + '）' : '') + '</div>' +
+              (qs.length ? '<div class="ii-preview">' + esc(qs[0].stem.slice(0, 70)) + '</div>' : '<div class="ii-warn">没有解析出题目，请检查下方文字或改为配图</div>') +
+            '</div>' +
+          '</div>' +
+          '<label class="ii-label">识别文字（可直接修改校对）</label>' +
+          '<textarea class="input ii-text" data-img-text="' + esc(it.id) + '" rows="6">' + esc(it.ocrText) + '</textarea>' +
+          '<div class="ii-actions">' +
+            '<button class="btn ghost sm" data-act="img-toggle-kind" data-id="' + esc(it.id) + '">' + icon('image') + ' 改为配图</button>' +
+            '<button class="btn light sm" data-act="img-remove-item" data-id="' + esc(it.id) + '">移除</button>' +
+          '</div>' +
+        '</div>';
+      } else {
+        cards += '<div class="img-item-card is-figure">' +
+          '<div class="ii-head">' +
+            '<span class="ii-kind ii-f">' + icon('image') + ' 题目配图</span>' +
+            '<span class="ii-conf">置信度 ' + Math.round((it.confidence || 0.9) * 100) + '%</span>' +
+            '<span class="ii-no">图片 ' + num + '</span>' +
+          '</div>' +
+          '<div class="ii-body">' +
+            '<img class="ii-thumb" src="' + esc(it.data) + '" alt="识别配图">' +
+            '<div class="ii-info">' +
+              '<div class="ii-name">' + esc(it.name) + '</div>' +
+              '<div class="ii-meta">' + (it.figureLabel ? '检测到图注 <b>' + esc(it.figureLabel) + '</b> · ' : '') + '将作为配图挂到下方所选题目</div>' +
+              '<div class="ii-preview">' + esc((it.ocrText || '纯图形/图表（未识别到文字）').replace(/\n/g, ' ').slice(0, 70)) + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<label class="ii-label">关联到哪道题目？</label>' +
+          '<select class="input ii-target" data-img-target="' + esc(it.id) + '">' + targetOptionsHtml(st, it, map, bank) + '</select>' +
+          '<div class="ii-target-note' + (it.targetKey ? '' : ' warn') + '">' + (it.targetKey ? '已自动关联，可手动更换' : '未自动找到对应题目，请手动选择（或移除）') + '</div>' +
+          '<div class="ii-actions">' +
+            '<button class="btn ghost sm" data-act="img-toggle-kind" data-id="' + esc(it.id) + '">' + icon('exam') + ' 改为题目</button>' +
+            '<button class="btn light sm" data-act="img-remove-item" data-id="' + esc(it.id) + '">移除</button>' +
+          '</div>' +
+        '</div>';
+      }
+    });
+
+    var body = '<div class="img-import-sum">识别完成：<b>' + qCount + ' 道题</b> · <b>' + fCount + ' 张配图</b>。请核对识别结果，确认后导入。</div>' +
+      '<div class="field img-bank-field"><label>导入到哪个题库</label><select class="input" id="imgImportBankSel">' + bankOpts + '</select></div>' +
+      '<div class="img-item-list">' + cards + '</div>' +
+      '<div class="img-import-hint">' + icon('bulb') + ' 配图会自动挂到题干写有对应「图1」等编号的题目，或同批次相邻题目；也可以在播放题时点「纠错」继续增删配图。</div>';
+
+    var inner = '<div class="modal-box img-import-box">' +
+      '<div class="modal-title"><span>图片识别结果</span><button class="m-close" data-act="close-modal">' + icon('x') + '</button></div>' +
+      '<div class="modal-body" id="imgImportBody">' + body + '</div>' +
+      '<div class="img-import-foot">' +
+        '<button class="btn light" style="flex:1" data-act="close-modal">取消</button>' +
+        '<button class="btn primary" style="flex:1.5" data-act="img-confirm-import">确认导入</button>' +
+      '</div>' +
+    '</div>';
+    openModal(inner, { maskClose: false });
+  }
+
+  function onImageTextChanged(id) {
+    if (!imgImport) return;
+    readImageImportPreview();
+    var it = findImgItem(id); if (!it || it.kind !== 'question') return;
+    var a = QSOcr.analyze(it.ocrText);
+    it.questions = a.questions || [];
+    if (a.figureLabel) it.figureLabel = a.figureLabel;
+    autoAssignFigures(imgImport);
+    renderImageImportPreview();
+    if (!it.questions.length) toast('没有解析出题目，请检查文字内容或改为配图');
+  }
+
+  function toggleImageItemKind(id) {
+    if (!imgImport) return;
+    readImageImportPreview();
+    var it = findImgItem(id); if (!it) return;
+    if (it.kind === 'question') {
+      var a1 = QSOcr.analyze(it.ocrText);
+      it.kind = 'figure';
+      it.questions = [];
+      it.qKeys = [];
+      it.figureLabel = a1.figureLabel || it.figureLabel || null;
+    } else {
+      var a2 = QSOcr.analyze(it.ocrText);
+      var qs = a2.questions || [];
+      if (!qs.length) { toast('识别文字不足以组成题目，请先选中文字检查或直接移除'); return; }
+      it.kind = 'question';
+      it.questions = qs;
+      if (a2.normalized) it.ocrText = a2.normalized;
+      it.targetKey = '';
+    }
+    autoAssignFigures(imgImport);
+    renderImageImportPreview();
+  }
+
+  function removeImageItem(id) {
+    if (!imgImport) return;
+    readImageImportPreview();
+    imgImport.items = imgImport.items.filter(function (it) { return it.id !== id; });
+    if (!imgImport.items.length) { imgImport = null; closeModal(); toast('已取消本次图片导入'); return; }
+    autoAssignFigures(imgImport);
+    renderImageImportPreview();
+  }
+
+  function uniqueQid(used, base) {
+    var id = base || ('q' + Date.now().toString(36));
+    if (!used[id]) return id;
+    var n = 2;
+    while (used[id + '_' + n]) n++;
+    return id + '_' + n;
+  }
+
+  function confirmImageImport() {
+    if (!imgImport) return;
+    readImageImportPreview();
+    var st = imgImport;
+    var targetBankId = st.targetBankId || '';
+    var bank = targetBankId ? getBank(targetBankId) : null;
+    if (targetBankId && !bank) { toast('目标题库不存在，请重新选择'); return; }
+    var qItems = st.items.filter(function (it) { return it.kind === 'question'; });
+    var fItems = st.items.filter(function (it) { return it.kind === 'figure'; });
+    if (!qItems.length && !fItems.length) { toast('没有可导入的内容'); return; }
+
+    // 1) 解析题目并分配不重复的题目 ID
+    var tempMap = {}, newQs = [], used = {};
+    if (bank) bank.questions.forEach(function (q) { used[q.id] = 1; });
+    var badQuestion = false;
+    qItems.forEach(function (it) {
+      var a = QSOcr.analyze(it.ocrText);
+      var qs = a.questions || [];
+      if (!qs.length) { badQuestion = true; return; }
+      it.qKeys = [];
+      qs.forEach(function (q, qi) {
+        var key = it.id + '_q' + qi;
+        it.qKeys.push(key);
+        var qid = uniqueQid(used, q.id || ('q' + Date.now().toString(36)));
+        used[qid] = 1;
+        q.id = qid;
+        q.chapter = q.chapter || '';
+        tempMap[key] = q;
+        newQs.push(q);
+      });
+    });
+    if (badQuestion) { toast('有图片没有解析出题目，请检查文字或改为配图'); return; }
+
+    // 2) 校验所有配图的关联题目
+    var figPlan = [], badFig = false;
+    fItems.forEach(function (fig) {
+      var key = fig.targetKey || '', target = null;
+      if (key && tempMap[key]) target = tempMap[key];
+      else if (key && key.indexOf('bk:') === 0 && bank) target = getQ(bank, key.slice(3));
+      if (!target) { badFig = true; return; }
+      figPlan.push({ fig: fig, target: target });
+    });
+    if (badFig) { toast('有配图还没有选择关联题目，请先选择或移除该配图'); return; }
+    if (!newQs.length && !figPlan.length) { toast('没有可导入的内容'); return; }
+
+    var oldIds = collectImageIds();
+    var idx = 0;
+    function saveNextFigure() {
+      if (idx >= figPlan.length) { applyImport(); return; }
+      var plan = figPlan[idx];
+      QSOcr.shrinkImage(plan.fig.data, 1200, 0.8).then(function (compressed) {
+        var id = saveImageData(compressed);
+        if (!id) throw new Error('配图保存失败，可能本机存储空间不足');
+        plan.imageId = id;
+        idx++;
+        saveNextFigure();
+      }).catch(function (err) {
+        toast((err && err.message) ? err.message : '配图保存失败');
+      });
+    }
+    function applyImport() {
+      var targetBank = bank;
+      var createdNew = false;
+      if (!targetBank) {
+        targetBank = {
+          id: 'b' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36),
+          name: st.defaultNewName, createdAt: Date.now(), updatedAt: Date.now(),
+          questions: [], progress: emptyProgress()
+        };
+        db.banks.unshift(targetBank);
+        createdNew = true;
+      }
+      newQs.forEach(function (q) { targetBank.questions.push(q); });
+      figPlan.forEach(function (plan) {
+        if (!Array.isArray(plan.target.images)) plan.target.images = [];
+        if (plan.target.images.indexOf(plan.imageId) < 0) plan.target.images.push(plan.imageId);
+      });
+      targetBank.updatedAt = Date.now();
+      ensureProgress(targetBank);
+      saveDBNow();
+      pruneImages(oldIds);
+      var addedQ = newQs.length, addedF = figPlan.length;
+      imgImport = null;
+      closeModal();
+      toast(addedQ ? ('已导入 ' + addedQ + ' 道题' + (addedF ? '、' + addedF + ' 张配图' : '')) : ('已添加 ' + addedF + ' 张配图'));
+      navStack = [{ name: 'home' }, { name: 'detail', bankId: targetBank.id }];
+      render();
+    }
+    if (figPlan.length) saveNextFigure(); else applyImport();
+  }
+
+  // 供调试 / 自动化测试：直接以 data URL 列表走完整识别导入流程
+  window.__imageImportFromData = function (list, bankId) { handlePickedImages(list, bankId || ''); };
+  window.__getImageImportState = function () { return imgImport; };
+
   // ================= 格式说明 =================
   function openHelp() {
     var ex = '一、单项选择题（每题2分）\n1. 习近平新时代中国特色社会主义思想的核心内容是（ ）。\nA. 十个明确  B. 八个明确  C. 十四个坚持  D. 两个确立\n答案：A\n解析：……\n\n二、多项选择题\n1. 新发展理念包括（ ）。\nA. 创新 B. 协调 C. 绿色 D. 开放 E. 共享\n答案：ABCDE\n\n三、判断题\n1. 依法治国是基本方略。（ ）\n答案：√\n\n四、简答题\n1. 简述社会主义核心价值观。\n答：……\n\n五、计算题\n1. 已知……求……\n解：……';
@@ -1599,10 +2174,11 @@
       '<div class="help-step"><div class="help-num">2</div><div class="help-txt">每道题以 <b>数字序号</b> 开头（如 <b>1.</b> <b>1、</b>），选项写成 <b>A. B. C. D.</b>，答案用 <b>答案：A</b> 或 <b>【答案】A</b>，解析用 <b>解析：</b> 或 <b>【解析】</b>。简答/计算题答案可用 <b>答：</b> <b>解：</b> <b>参考答案：</b>。</div></div>' +
       '<div class="help-step"><div class="help-num">3</div><div class="help-txt">在大题标题里写清题型，如 <b>一、单项选择题</b>、<b>二、多选题</b>、<b>三、判断题</b>、<b>四、简答题</b>、<b>五、计算题</b>；章节标题写成 <b>第一章 XXX</b> 即可支持章节练习。单题也可在题干前加 <b>【单选】【多选】【判断】【简答】【计算】</b> 或 <b>判断：</b> 等前缀。</div></div>' +
       '<div class="help-step"><div class="help-num">4</div><div class="help-txt">也支持答案嵌在题干括号里的写法，如 <b>（ A ）</b>、<b>（ √ ）</b>，以及「题目 | 答案」两列表格。识别不准确的题可在刷题时点「纠错」手动修改。</div></div>' +
+      '<div class="help-step"><div class="help-num">5</div><div class="help-txt"><b>图片识别导入：</b>在首页或题库详情点「图片识别导入」，选择题目截图或配图（一次最多 9 张）。识别为<b>完整题目</b>的图片会自动提取文字并整理成题目；识别为<b>配图</b>的图片会自动挂到同批次相邻题目，或题干中写有「如图1」「图1」的对应题目。导入前可在预览中核对文字、改为配图/题目、手动选择关联题目。</div></div>' +
       '<div class="help-txt" style="margin-bottom:4px"><b>示例：</b></div>' +
       '<div class="help-example">' + esc(ex).replace(/^(一、.*|二、.*|三、.*|四、.*|五、.*)$/gm, '<b>$1</b>') + '</div>' +
       '<button class="btn primary block" style="margin-top:10px" data-act="close-modal">我知道了</button>';
-    openModal(modalBox('Word 题库格式说明', body, { maskClose: true }));
+    openModal(modalBox('题库格式与图片识别说明', body, { maskClose: true }));
   }
 
   function openImportFail(name) {
@@ -1623,6 +2199,7 @@
     var existIdx = -1;
     for (var i = 0; i < db.banks.length; i++) if (db.banks[i].name === fileName) { existIdx = i; break; }
     var apply = function (overwrite) {
+      var oldIds = collectImageIds();
       var bank = {
         id: 'b' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36),
         name: fileName, createdAt: Date.now(), updatedAt: Date.now(),
@@ -1631,6 +2208,7 @@
       if (overwrite && existIdx >= 0) { bank.id = db.banks[existIdx].id; db.banks[existIdx] = bank; }
       else { db.banks.unshift(bank); }
       saveDBNow();
+      pruneImages(oldIds);
       showImportSummary(bank, res);
     };
     if (existIdx >= 0) {
@@ -1686,10 +2264,19 @@
   };
   function askImportData(data) {
     var qCount = 0; data.banks.forEach(function (b) { qCount += (b.questions || []).length; });
-    openConfirm('导入备份', '备份中包含 ' + data.banks.length + ' 个题库、' + qCount + ' 道题。导入后将覆盖当前全部数据，确定继续吗？', '覆盖导入', '取消', function () {
+    var imgCount = data.images && typeof data.images === 'object' ? Object.keys(data.images).length : 0;
+    openConfirm('导入备份', '备份中包含 ' + data.banks.length + ' 个题库、' + qCount + ' 道题' + (imgCount ? '、' + imgCount + ' 张配图' : '') + '。导入后将覆盖当前全部数据，确定继续吗？', '覆盖导入', '取消', function () {
+      var oldIds = collectImageIds();
+      if (data.images && typeof data.images === 'object') {
+        for (var imgId in data.images) {
+          var d = data.images[imgId];
+          if (d && typeof d === 'string' && d.indexOf('data:image/') === 0) Store.set('img_' + imgId, d);
+        }
+      }
       data.banks.forEach(function (b) { b.progress = b.progress || emptyProgress(); ensureProgress(b); });
-      db = data;
+      db = { banks: data.banks };
       saveDBNow();
+      pruneImages(oldIds);
       navStack = [{ name: 'home' }];
       render();
       toast('备份导入成功');
@@ -1697,7 +2284,7 @@
   }
   function doExportFallback() {
     try {
-      var blob = new Blob([JSON.stringify(db)], { type: 'application/json' });
+      var blob = new Blob([exportPayload()], { type: 'application/json' });
       var a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = '刷题备份_' + fmtDate(Date.now()).replace(/-/g, '') + '.json';
@@ -1717,7 +2304,7 @@
     if (isChoice) answer = Array.isArray(q.answer) ? q.answer.slice() : [];
     else if (q.type === 'judge') answer = q.answer || '';
     else answer = q.answer || '';
-    editing = { qid: q.id, type: q.type, chapter: q.chapter || '', stem: q.stem || '', analysis: q.analysis || '', options: opts, answer: answer };
+    editing = { qid: q.id, type: q.type, chapter: q.chapter || '', stem: q.stem || '', analysis: q.analysis || '', options: opts, answer: answer, images: Array.isArray(q.images) ? q.images.slice() : [] };
     renderEditModal();
   }
   function readEditForm() {
@@ -1744,6 +2331,21 @@
     var html = '<div class="field"><label>题型</label><div class="ans-chips">' + typeSeg + '</div></div>' +
       '<div class="field"><label>所属章节（可留空）</label><input class="input" id="editChapter" value="' + esc(e.chapter) + '" placeholder="如：第一章 绪论"></div>' +
       '<div class="field"><label>题干</label><textarea class="input" id="editStem" style="min-height:92px">' + esc(e.stem) + '</textarea></div>';
+    // 题目配图（可移除、可追加，最多 4 张）
+    var eImgs = [];
+    if (Array.isArray(e.images)) {
+      e.images.forEach(function (id, idx) { var s = imageSrc(id); if (s) eImgs.push({ idx: idx, src: s }); });
+    }
+    html += '<div class="field"><label>题目配图（可选，最多 4 张）</label>';
+    if (eImgs.length) {
+      html += '<div class="edit-figs">';
+      eImgs.forEach(function (x) {
+        html += '<div class="edit-fig"><img src="' + esc(x.src) + '" alt="题目配图"><button class="edit-fig-del" data-act="edit-del-image" data-i="' + x.idx + '" aria-label="移除配图">' + icon('x') + '</button></div>';
+      });
+      html += '</div>';
+    }
+    html += '<button class="btn ghost sm" data-act="edit-add-image">' + icon('image') + ' ' + (eImgs.length ? '继续添加配图' : '添加配图') + '</button>' +
+      '<div class="set-desc" style="margin-top:6px">可从相册选图或截取题目配图，自动压缩后仅保存在本机</div></div>';
     if (isChoice) {
       html += '<div class="field"><label>选项（至少 2 个）</label><div id="editOpts">';
       e.options.forEach(function (o, i) {
@@ -1812,9 +2414,13 @@
       newQ.answer = String(e.answer || '').trim();
       newQ.hasAnswer = !!newQ.answer;
     }
+    var oldIds = collectImageIds();
     q.type = newQ.type; q.chapter = newQ.chapter; q.stem = newQ.stem; q.analysis = newQ.analysis;
     q.options = newQ.options; q.answer = newQ.answer; q.hasAnswer = newQ.hasAnswer;
+    var keepImages = (e.images || []).filter(function (id) { return id && imageSrc(id); });
+    if (keepImages.length) q.images = keepImages; else delete q.images;
     saveDBNow();
+    pruneImages(oldIds);
     editing = null;
     closeModal();
     toast('已保存修改');
@@ -1894,6 +2500,24 @@
       if (Android && Android.pickDocx) { Android.pickDocx(); return; }
       toast('请在手机 App 内导入 .docx 文件（当前为预览模式）');
     },
+    'import-images': function (el) {
+      startImageImport((el && el.dataset && el.dataset.bank) || '');
+    },
+    'zoom-fig': function (el) {
+      var q = curQ(); if (!q || !Array.isArray(q.images)) return;
+      var imgs = [];
+      for (var i = 0; i < q.images.length; i++) { var s = imageSrc(q.images[i]); if (s) imgs.push(s); }
+      var idx = parseInt(el.dataset.idx, 10); if (isNaN(idx)) idx = 0;
+      var src = imgs[idx]; if (!src) return;
+      var inner = '<div class="modal-box fig-zoom-box">' +
+        '<div class="fig-zoom-head"><span>题目配图' + (imgs.length > 1 ? '（' + (idx + 1) + '/' + imgs.length + '）' : '') + '</span><button class="m-close" data-act="close-modal">' + icon('x') + '</button></div>' +
+        '<div class="fig-zoom-body"><img src="' + esc(src) + '" alt="题目配图"></div>' +
+      '</div>';
+      openModal(inner, { maskClose: true });
+    },
+    'img-toggle-kind': function (el) { toggleImageItemKind(el.dataset.id); },
+    'img-remove-item': function (el) { removeImageItem(el.dataset.id); },
+    'img-confirm-import': function () { confirmImageImport(); },
     'open-bank': function (el) { go({ name: 'detail', bankId: el.dataset.id }); },
     'bank-menu': function (el, e) {
       e.stopPropagation();
@@ -1924,8 +2548,10 @@
     'delete-bank': function (el) {
       var id = el.dataset.id; var bank = getBank(id); if (!bank) return;
       openConfirm('删除题库', '确定删除「' + bank.name + '」吗？题目和刷题记录将被永久删除。', '删除', '取消', function () {
+        var oldIds = collectImageIds();
         db.banks = db.banks.filter(function (b) { return b.id !== id; });
         saveDBNow();
+        pruneImages(oldIds);
         if (session && session.bankId === id) { session = null; stopTimerTick(); }
         navStack = [{ name: 'home' }];
         render();
@@ -2215,6 +2841,24 @@
       renderEditModal();
     },
     'edit-set-ans': function (el) { readEditForm(); editing.answer = el.dataset.v; renderEditModal(); },
+    'edit-add-image': function () {
+      if (!editing) return;
+      readEditForm();
+      if (!Array.isArray(editing.images)) editing.images = [];
+      if (editing.images.length >= 4) { toast('最多添加 4 张配图'); return; }
+      imagePickPurpose = 'edit';
+      if (Android && Android.pickImages) { Android.pickImages(); return; }
+      var inp = document.getElementById('editImageInput');
+      if (inp) { inp.value = ''; inp.click(); return; }
+      toast('当前环境无法选择图片');
+    },
+    'edit-del-image': function (el) {
+      if (!editing || !Array.isArray(editing.images)) return;
+      readEditForm();
+      var idx = parseInt(el.dataset.i, 10);
+      if (idx >= 0 && idx < editing.images.length) editing.images.splice(idx, 1);
+      renderEditModal();
+    },
     'save-edit': function () { saveEdit(); },
     // —— 考试 ——
     'exam-submit': function () {
@@ -2331,7 +2975,7 @@
       settings.bgImage = ''; Store.set('settings', settings); applySettings(); render(true); toast('已移除背景图片');
     },
     'export-data': function () {
-      if (Android && Android.saveBackup) { Android.saveBackup(JSON.stringify(db), '刷题备份_' + fmtDate(Date.now()).replace(/-/g, '') + '.json'); }
+      if (Android && Android.saveBackup) { Android.saveBackup(exportPayload(), '刷题备份_' + fmtDate(Date.now()).replace(/-/g, '') + '.json'); }
       else { doExportFallback(); toast('备份已导出'); }
     },
     'import-data': function () {
@@ -2352,8 +2996,9 @@
       }, true);
     },
     'clear-all': function () {
-      openConfirm('清空所有数据', '将删除全部题库、刷题记录、收藏和笔记，且无法恢复。确定清空吗？', '全部清空', '取消', function () {
-        db = { banks: [] }; saveDBNow(); session = null; stopTimerTick();
+      openConfirm('清空所有数据', '将删除全部题库、刷题记录、收藏、笔记和配图，且无法恢复。确定清空吗？', '全部清空', '取消', function () {
+        var oldIds = collectImageIds();
+        db = { banks: [] }; saveDBNow(); pruneImages(oldIds); session = null; stopTimerTick();
         navStack = [{ name: 'home' }]; render(); toast('已清空');
       }, true);
     },
@@ -2493,6 +3138,47 @@
       return;
     }
     if (t.id === 'bgFileInput') { handleBgFile(t.files && t.files[0]); return; }
+  });
+
+  // 图片导入 / 编辑配图：浏览器端文件选择（App 内走原生相册选择）
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (!t) return;
+    if (t.id === 'imageImportInput') {
+      // 浏览器/预览模式下保留 targetBankId，连续从同一题库入口导入时仍默认进入该题库；每次点击入口时由 startImageImport 重置
+      var bankId = imageImportBankId; imagePickPurpose = '';
+      readImageFiles(t.files, function (list) { if (list.length) handlePickedImages(list, bankId); });
+      return;
+    }
+    if (t.id === 'editImageInput') {
+      imagePickPurpose = '';
+      readImageFiles(t.files, function (list) { if (list.length) handleEditImagePicked(list[0]); });
+      return;
+    }
+    // 图片导入预览：切换目标题库
+    if (t.id === 'imgImportBankSel' && imgImport) {
+      readImageImportPreview();
+      imgImport.targetBankId = t.value || '';
+      autoAssignFigures(imgImport);
+      renderImageImportPreview();
+      return;
+    }
+    // 图片导入预览：切换某张配图关联的题目
+    if (t.dataset && t.dataset.imgTarget && imgImport) {
+      readImageImportPreview();
+      var it = findImgItem(t.dataset.imgTarget);
+      var note = t.parentNode ? t.parentNode.querySelector('.ii-target-note') : null;
+      if (note && it) {
+        note.className = 'ii-target-note' + (it.targetKey ? '' : ' warn');
+        note.textContent = it.targetKey ? '已选择关联题目，可点击「确认导入」' : '未选择关联题目，请选择或移除该配图';
+      }
+      return;
+    }
+    // 图片导入预览：修改识别文字后重新解析
+    if (t.dataset && t.dataset.imgText && imgImport) {
+      onImageTextChanged(t.dataset.imgText);
+      return;
+    }
   });
 
   // 刷题页左滑下一题 / 右滑上一题（相邻题卡同屏跟手的横向轮播效果）
