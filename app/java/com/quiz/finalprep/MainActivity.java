@@ -9,6 +9,7 @@ package com.quiz.finalprep;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -50,12 +51,16 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -70,6 +75,11 @@ public class MainActivity extends Activity {
     private static final String APP_HOST = "appassets.local";
     private static final String APP_BASE = "https://" + APP_HOST + "/";
     private static final int MAX_PICK_IMAGES = 9;
+    // 仅用于检查更新：读取本仓库的 GitHub Release 信息，不上传任何数据
+    private static final String UPDATE_API_URL = "https://api.github.com/repos/tianchuang-source/shuati-xiaozhan/releases?per_page=10";
+    private static final String UPDATE_REPO_PATH = "/tianchuang-source/shuati-xiaozhan/";
+    private static final Pattern VERSION_CODE_RE = Pattern.compile("versionCode\\s*[:：=]?\\s*(\\d+)", Pattern.CASE_INSENSITIVE);
+    private boolean updateChecking = false;
 
     private WebView webView;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -116,6 +126,13 @@ public class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 // 仅允许本地虚拟源 https://appassets.local/，拦截外部跳转
                 return url == null || !url.startsWith(APP_BASE);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (url != null && url.startsWith(APP_BASE)) {
+                    callJs("window.__setAppVersion && window.__setAppVersion(" + JSONObject.quote(appVersionJson()) + ")");
+                }
             }
 
             @Override
@@ -406,6 +423,172 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getPickedImagesError() {
             return pendingImagesError;
+        }
+
+        // 检查 GitHub Release 是否有比当前安装包更新的版本（后台线程，结果通过 __onUpdateResult 回传）
+        @JavascriptInterface
+        public void checkUpdate() {
+            synchronized (MainActivity.this) {
+                if (updateChecking) return;
+                updateChecking = true;
+            }
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String payload;
+                    try {
+                        payload = fetchUpdateInfo();
+                    } catch (Exception e) {
+                        JSONObject err = new JSONObject();
+                        try {
+                            err.put("ok", false);
+                            err.put("currentCode", getCurrentVersionCode());
+                            err.put("currentName", getCurrentVersionName());
+                            err.put("error", "network");
+                        } catch (Exception ignored) {}
+                        payload = err.toString();
+                    } finally {
+                        synchronized (MainActivity.this) { updateChecking = false; }
+                    }
+                    callJs("window.__onUpdateResult && window.__onUpdateResult(" + JSONObject.quote(payload) + ")");
+                }
+            }).start();
+        }
+
+        // 在系统浏览器中打开更新页面/APK 下载链接（仅允许本仓库 GitHub 地址）
+        @JavascriptInterface
+        public void openExternal(final String url) {
+            boolean ok = false;
+            try {
+                Uri u = Uri.parse(url == null ? "" : url);
+                if ("https".equals(u.getScheme()) && "github.com".equals(u.getHost())
+                        && u.getPath() != null && u.getPath().startsWith(UPDATE_REPO_PATH)) {
+                    final Uri target = u;
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            boolean opened = false;
+                            try {
+                                Intent intent = new Intent(Intent.ACTION_VIEW, target);
+                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                startActivity(intent);
+                                opened = true;
+                            } catch (Exception ignored) {
+                            }
+                            callJs("window.__onExternalOpened && window.__onExternalOpened(" + opened + ")");
+                        }
+                    });
+                    return;
+                }
+            } catch (Exception ignored) {
+            }
+            callJs("window.__onExternalOpened && window.__onExternalOpened(false)");
+        }
+    }
+
+    private int getCurrentVersionCode() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= 28) return (int) pi.getLongVersionCode();
+            return pi.versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private String getCurrentVersionName() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pi.versionName == null ? "" : pi.versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String appVersionJson() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("code", getCurrentVersionCode());
+            o.put("name", getCurrentVersionName());
+        } catch (Exception ignored) {}
+        return o.toString();
+    }
+
+    private static int parseVersionCode(String body) {
+        if (body == null) return 0;
+        Matcher m = VERSION_CODE_RE.matcher(body);
+        if (m.find()) {
+            try { return Integer.parseInt(m.group(1)); } catch (Exception ignored) {}
+        }
+        return 0;
+    }
+
+    // 请求 GitHub Releases API，选出 versionCode 最大的正式版本并返回 JSON 字符串
+    private String fetchUpdateInfo() throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(UPDATE_API_URL);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(9000);
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "shuati-xiaozhan-update-check");
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+            int status = conn.getResponseCode();
+            if (status != 200) throw new IOException("HTTP " + status);
+            InputStream in = conn.getInputStream();
+            String text;
+            try {
+                text = new String(readAllBytes(in), StandardCharsets.UTF_8);
+            } finally {
+                try { in.close(); } catch (Exception ignored) {}
+            }
+            JSONArray arr = new JSONArray(text);
+            JSONObject best = null;
+            int bestCode = -1;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject rel = arr.optJSONObject(i);
+                if (rel == null || rel.optBoolean("draft") || rel.optBoolean("prerelease")) continue;
+                int vc = parseVersionCode(rel.optString("body", ""));
+                if (best == null || vc > bestCode) {
+                    best = rel;
+                    bestCode = vc;
+                }
+            }
+            if (best == null) throw new IOException("no release");
+
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("currentCode", getCurrentVersionCode());
+            out.put("currentName", getCurrentVersionName());
+            out.put("versionCode", bestCode);
+            out.put("tag", best.optString("tag_name", ""));
+            String tag = best.optString("tag_name", "");
+            out.put("versionName", tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag);
+            out.put("notes", best.optString("body", ""));
+            out.put("pageUrl", best.optString("html_url", ""));
+            String apkUrl = "";
+            long apkSize = 0;
+            JSONArray assets = best.optJSONArray("assets");
+            if (assets != null) {
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject a = assets.optJSONObject(i);
+                    if (a == null) continue;
+                    String name = a.optString("name", "");
+                    if (name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                        apkUrl = a.optString("browser_download_url", "");
+                        apkSize = a.optLong("size", 0);
+                        break;
+                    }
+                }
+            }
+            out.put("apkUrl", apkUrl);
+            out.put("apkSize", apkSize);
+            return out.toString();
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 

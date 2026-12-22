@@ -202,7 +202,7 @@
     return out;
   }
   var db = normalizeLoadedDb(Store.get('db'));
-  var defaultSettings = { color: 'blue', dark: false, fontScale: 1, autoNext: false, examAutoNext: true, nextBtnSize: 56, navMode: 'both', studyMode: 'answer', examCfg: null, shuffleOpts: false, bgImage: '', bgDim: 0.72 };
+  var defaultSettings = { color: 'blue', dark: false, fontScale: 1, autoNext: false, examAutoNext: true, nextBtnSize: 56, navMode: 'both', studyMode: 'answer', examCfg: null, shuffleOpts: false, bgImage: '', bgDim: 0.72, autoUpdate: true };
   var savedSettings = Store.get('settings');
   if (!savedSettings || typeof savedSettings !== 'object' || Array.isArray(savedSettings)) savedSettings = {};
   var settings = Object.assign({}, defaultSettings, savedSettings);
@@ -520,7 +520,7 @@
           '<div class="mode-panel">' +
             modeRow('order', '顺序练习', '<b>' + done + '</b> /' + total + ' 已学 · 按题库顺序刷题') +
             modeRow('type', '题型练习', '按题型专项突破（' + typeSummary(bank) + '）') +
-            modeRow('random', '随机练习', '<b>' + done + '</b> /' + total + ' 已学 · 乱序出题') +
+            modeRow('random', '随机练习', '优先未答 / 错题 · <b>' + done + '</b> /' + total + ' 已学') +
             modeRow('chapter', '章节练习', chs.length ? chs.length + ' 个章节 · 按章节刷题' : '未识别到章节，将按全部题目练习') +
             modeRow('fav', '收藏练习', '<b>' + favN + '</b> 道 · 你收藏的题目') +
           '</div>' +
@@ -547,11 +547,23 @@
   }
 
   // ================= 开始练习 =================
+  // 随机练习“记忆”出题：优先未作答和曾答错的题，其次已答对题；每一档内部随机打乱
+  function randomPracticePool(bank) {
+    var p = ensureProgress(bank), priority = [], rest = [];
+    bank.questions.forEach(function (q) {
+      if (p.mastered[q.id]) return;
+      var unanswered = !p.done[q.id];
+      var wrongBefore = !!p.wrong[q.id] || wrongTimesOf(p, q.id) > 0;
+      if (unanswered || wrongBefore) priority.push(q);
+      else rest.push(q);
+    });
+    return shuffle(priority).concat(shuffle(rest));
+  }
   function poolByMode(bank, mode) {
     var p = bank.progress;
     var all = bank.questions;
     if (mode === 'order') return all.filter(function (q) { return !p.mastered[q.id]; });
-    if (mode === 'random') return shuffle(all.filter(function (q) { return !p.mastered[q.id]; }));
+    if (mode === 'random') return randomPracticePool(bank);
     if (mode === 'wrong') return all.filter(function (q) { return !!p.wrong[q.id]; });
     if (mode === 'mastered') return all.filter(function (q) { return !!p.mastered[q.id]; });
     if (mode === 'fav') return all.filter(function (q) { return !!p.fav[q.id]; });
@@ -1645,6 +1657,140 @@
       '<div class="page-scroll scroll-root list-wrap" data-scrollkey="search:' + bank.id + ':' + esc(kw) + '" style="padding-top:0">' + inner + '</div></div>';
   }
 
+  // ================= 版本更新检查 =================
+  var APP_VERSION_NAME = '1.3';
+  var APP_VERSION_CODE = 0; // 启动后由原生端 __setAppVersion 注入
+  var UPDATE_CHECK_INTERVAL = 12 * 60 * 60 * 1000;
+  var updateChecking = false, updateCheckManual = false, updateInfo = null;
+
+  function appVersionText() {
+    return 'v' + APP_VERSION_NAME + (APP_VERSION_CODE ? '（版本号 ' + APP_VERSION_CODE + '）' : '');
+  }
+  window.__setAppVersion = function (raw) {
+    try {
+      var v = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (v && v.name) APP_VERSION_NAME = String(v.name);
+      if (v && parseInt(v.code, 10) > 0) APP_VERSION_CODE = parseInt(v.code, 10);
+    } catch (e) {}
+  };
+  function compareVersionNames(a, b) {
+    var pa = String(a || '').replace(/^v/i, '').split('.'), pb = String(b || '').replace(/^v/i, '').split('.');
+    var n = Math.max(pa.length, pb.length);
+    for (var i = 0; i < n; i++) {
+      var x = parseInt(pa[i], 10) || 0, y = parseInt(pb[i], 10) || 0;
+      if (x !== y) return x > y ? 1 : -1;
+    }
+    return 0;
+  }
+  function isNewerUpdate(info) {
+    if (!info) return false;
+    var latest = parseInt(info.versionCode, 10) || 0;
+    var cur = parseInt(info.currentCode, 10) || APP_VERSION_CODE || 0;
+    if (latest > 0 && cur > 0) return latest > cur;
+    return compareVersionNames(info.versionName || info.tag, info.currentName || APP_VERSION_NAME) > 0;
+  }
+  function readUpdateMeta() {
+    var m = Store.get('updateMeta');
+    return (m && typeof m === 'object') ? m : {};
+  }
+  function writeUpdateMeta(m) { Store.set('updateMeta', m || {}); }
+  function updateNotesText(notes) {
+    return String(notes || '').replace(/\r/g, '')
+      .replace(/^#{1,6}\s*/gm, '')
+      .replace(/\*\*/g, '').replace(/`/g, '')
+      .replace(/^>\s?/gm, '')
+      .trim();
+  }
+  function setUpdateBtnBusy(busy) {
+    var btn = document.getElementById('checkUpdateBtn');
+    if (!btn) return;
+    btn.disabled = !!busy;
+    var lab = btn.querySelector('.sa-ico');
+    if (lab) lab.innerHTML = icon(busy ? 'refresh' : 'download') + ' ' + (busy ? '检查中…' : '检查更新');
+  }
+  function requestUpdateCheck(manual) {
+    if (updateChecking) { if (manual) toast('正在检查更新，请稍候…'); return; }
+    if (!Android || !Android.checkUpdate) { if (manual) toast('当前环境不支持检查更新，请在手机 App 内使用'); return; }
+    updateChecking = true;
+    updateCheckManual = !!manual;
+    if (manual) { toast('正在检查更新…'); setUpdateBtnBusy(true); }
+    try { Android.checkUpdate(); } catch (e) {
+      updateChecking = false; updateCheckManual = false;
+      if (manual) { setUpdateBtnBusy(false); toast('检查更新失败，请稍后重试'); }
+    }
+  }
+  function openUpdateDialog(info) {
+    if (!info) return;
+    var notes = updateNotesText(info.notes);
+    if (notes.length > 2200) notes = notes.slice(0, 2200) + '\n…';
+    notes = esc(notes).replace(/\n/g, '<br>');
+    var curCode = parseInt(info.currentCode, 10) || 0;
+    var newCode = parseInt(info.versionCode, 10) || 0;
+    var cur = 'v' + (info.currentName || APP_VERSION_NAME) + (curCode ? ' · 版本号 ' + curCode : '');
+    var latestName = info.versionName ? 'v' + info.versionName : (info.tag || '新版本');
+    var latest = latestName + (newCode ? ' · 版本号 ' + newCode : '');
+    var bytes = parseInt(info.apkSize, 10) || 0;
+    var size = bytes > 0 ? (bytes / 1048576).toFixed(2) + ' MB' : '';
+    var hasApk = !!info.apkUrl, hasPage = !!info.pageUrl;
+    var dlText = hasApk ? '前往下载' : (hasPage ? '打开发布页' : '关闭');
+    var inner = '<div class="modal-box upd-box">' +
+      '<div class="modal-title"><span>发现新版本</span><button class="m-close" data-act="close-modal">' + icon('x') + '</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="upd-hero"><div class="upd-ico">' + icon('zap') + '</div><div><b>' + esc(latestName) + '</b><span>当前 ' + esc(cur) + '</span></div></div>' +
+        '<div class="upd-meta">新版本 ' + esc(latest) + (size ? ' · 安装包 ' + esc(size) : '') + '</div>' +
+        (notes ? '<div class="upd-notes">' + notes + '</div>' : '') +
+        '<div class="upd-hint">' + icon('shield') + ' 将打开系统浏览器从 GitHub 下载 APK，下载完成后点击安装即可，本机题库和进度不会丢失。</div>' +
+        '<div class="upd-btns">' +
+          '<button class="btn light" style="flex:1" data-act="close-modal">稍后再说</button>' +
+          ((hasApk || hasPage) ? '<button class="btn primary" style="flex:1" data-act="download-update">' + dlText + '</button>' : '') +
+        '</div>' +
+      '</div></div>';
+    openModal(inner, { maskClose: true });
+  }
+  function openUpdateDownload() {
+    if (!updateInfo) return;
+    var url = updateInfo.apkUrl || updateInfo.pageUrl;
+    if (!url) { toast('没有找到可下载的安装包'); return; }
+    if (Android && Android.openExternal) { try { Android.openExternal(url); return; } catch (e) {} }
+    try { window.open(url, '_blank', 'noopener'); toast('已在新窗口打开下载页面'); } catch (e2) { toast('无法打开浏览器，请手动访问 GitHub Releases'); }
+  }
+  window.__onExternalOpened = function (ok) {
+    if (ok) { closeModal(); toast('已打开浏览器，下载完成后点击安装即可'); }
+    else toast('无法打开浏览器，请手动访问 GitHub Releases 下载');
+  };
+  window.__onUpdateResult = function (raw) {
+    var manual = updateCheckManual;
+    updateChecking = false; updateCheckManual = false;
+    if (manual) setUpdateBtnBusy(false);
+    var res = null;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { res = null; }
+    var meta = readUpdateMeta();
+    meta.lastCheck = Date.now();
+    writeUpdateMeta(meta);
+    if (!res || !res.ok) {
+      if (manual) toast('检查更新失败，请检查网络后重试');
+      return;
+    }
+    if (res.currentName) APP_VERSION_NAME = String(res.currentName);
+    if (parseInt(res.currentCode, 10) > 0) APP_VERSION_CODE = parseInt(res.currentCode, 10);
+    updateInfo = res;
+    if (isNewerUpdate(res)) {
+      if (manual || (!modalOpen && currentRoute().name !== 'quiz')) openUpdateDialog(res);
+    } else if (manual) {
+      toast('已是最新版本 ' + appVersionText());
+    }
+  };
+  function maybeAutoCheckUpdate() {
+    if (!Android || !Android.checkUpdate || settings.autoUpdate === false) return;
+    var meta = readUpdateMeta();
+    var last = parseInt(meta.lastCheck, 10) || 0;
+    if (last > 0 && Date.now() - last < UPDATE_CHECK_INTERVAL) return;
+    setTimeout(function () {
+      if (updateChecking || modalOpen || (session && currentRoute().name === 'quiz')) return;
+      requestUpdateCheck(false);
+    }, 1600);
+  }
+
   // ================= 设置页 =================
   function viewSettings() {
     var colors = [
@@ -1715,10 +1861,15 @@
         '<div class="set-group">' +
           '<button class="set-action" data-act="show-help"><span class="sa-ico">' + icon('help') + ' 题库格式与图片识别说明</span><span class="sa-arrow">' + icon('right') + '</span></button>' +
         '</div>' +
+        '<div class="set-block-title" style="padding-left:18px">版本更新</div>' +
+        '<div class="set-group">' +
+          '<div class="set-row"><div class="set-label">' + icon('refresh') + '<span class="set-label-txt">启动时自动检查更新<span class="set-desc">每 12 小时最多检查一次 GitHub Releases，发现新版本时提示下载；只获取版本信息，不上传任何数据</span></span></div><button class="switch ' + (settings.autoUpdate !== false ? 'on' : '') + '" data-act="toggle-autoupdate"></button></div>' +
+          '<button class="set-action" id="checkUpdateBtn" data-act="check-update"><span class="sa-ico">' + icon('download') + ' 检查更新</span><span class="sa-arrow upd-cur">当前 ' + esc(appVersionText()) + ' ' + icon('right') + '</span></button>' +
+        '</div>' +
         '<div class="about-box">' +
           '<div class="app-logo">' + icon('book') + '</div>' +
-          '<b>刷题小栈 v1.1</b>' +
-          '纯离线运行 · 所有数据仅保存在本机<br>支持导入 Word(.docx) 与图片识别，自动整理成五类题型<br>错题本支持背题模式、答题模式与按错题次数练习' +
+          '<b>刷题小栈 ' + esc('v' + APP_VERSION_NAME) + '</b>' +
+          '核心功能纯离线运行 · 题库与成绩仅保存在本机<br>仅检查更新时联网访问 GitHub，不上传任何个人数据<br>支持导入 Word(.docx) 与图片识别，自动整理成五类题型<br>错题本支持背题模式、答题模式与按错题次数练习' +
           '<div class="about-copy">© 2026 天窗tianchuang · 保留所有权利<br>源码公开，仅供个人学习，禁止商用<br>PolyForm Noncommercial License 1.0.0</div>' +
         '</div>' +
       '</div></div>';
@@ -2270,6 +2421,7 @@
       '<div class="help-step"><div class="help-num">4</div><div class="help-txt">也支持答案嵌在题干括号里的写法，如 <b>（ A ）</b>、<b>（ √ ）</b>，以及「题目 | 答案」两列表格。识别不准确的题可在刷题时点「纠错」手动修改。</div></div>' +
       '<div class="help-step"><div class="help-num">5</div><div class="help-txt"><b>图片识别导入：</b>在首页或题库详情点「图片识别导入」，选择题目截图或配图（一次最多 9 张）。识别为<b>完整题目</b>的图片会自动提取文字并整理成题目；识别为<b>配图</b>的图片会自动挂到同批次相邻题目，或题干中写有「如图1」「图1」的对应题目。导入前可在预览中核对文字、改为配图/题目、手动选择关联题目。</div></div>' +
       '<div class="help-step"><div class="help-num">6</div><div class="help-txt"><b>错题本与错题次数：</b>题库详情页点「错题本」后，可选<b>背题模式</b>、<b>答题模式</b>或<b>错题次数</b>。错题次数按每道题累计答错的次数分成「错1次」「错2次」「错3次」…，点击任一档开始练习，题内仍可随时切换背题 / 答题模式；每答错一次记 1 次，答对后移出错题本但保留历史错误次数。</div></div>' +
+      '<div class="help-step"><div class="help-num">7</div><div class="help-txt"><b>随机练习记忆：</b>随机练习会记住每道题的作答情况，下一轮出题时<b>优先安排未作答和答错过的题目</b>，已答对的题排在后面；每一档内部仍然随机打乱，避免每次都是同一顺序。</div></div>' +
       '<div class="help-txt" style="margin-bottom:4px"><b>示例：</b></div>' +
       '<div class="help-example">' + esc(ex).replace(/^(一、.*|二、.*|三、.*|四、.*|五、.*)$/gm, '<b>$1</b>') + '</div>' +
       '<button class="btn primary block" style="margin-top:10px" data-act="close-modal">我知道了</button>';
@@ -3118,6 +3270,13 @@
         navStack = [{ name: 'home' }]; render(); toast('已清空');
       }, true);
     },
+    'toggle-autoupdate': function () {
+      settings.autoUpdate = !(settings.autoUpdate !== false);
+      Store.set('settings', settings); render(true);
+      toast(settings.autoUpdate ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新');
+    },
+    'check-update': function () { requestUpdateCheck(true); },
+    'download-update': function () { openUpdateDownload(); },
     'show-help': function () { openHelp(); },
     'goto-bank': function (el) {
       var id = el.dataset.id; closeModal();
@@ -3499,4 +3658,5 @@
 
   // 初次渲染
   render();
+  maybeAutoCheckUpdate();
 })();

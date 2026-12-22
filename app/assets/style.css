@@ -827,3 +827,22 @@ body[data-dark="1"] .ii-f { color: #FFB35C; }
   .wb-count-btn { min-height: 66px; }
   .wb-count-btn b { font-size: 16px; }
 }
+
+/* ============ 检查更新弹窗 ============ */
+.upd-box { max-width: 420px; }
+.upd-hero { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.upd-ico { width: 46px; height: 46px; border-radius: 14px; background: var(--primary-l); color: var(--primary); display: flex; align-items: center; justify-content: center; flex: none; }
+.upd-ico .ic { width: 24px; height: 24px; }
+.upd-hero b { display: block; font-size: 20px; font-weight: 800; letter-spacing: .2px; }
+.upd-hero span { display: block; margin-top: 2px; font-size: 12.5px; color: var(--sub); }
+.upd-meta { font-size: 12.5px; color: var(--text-2); margin-bottom: 10px; }
+.upd-notes { max-height: 38vh; overflow-y: auto; padding: 11px 12px; border-radius: 12px; background: var(--panel); color: var(--text-2); font-size: 12.5px; line-height: 1.65; word-break: break-word; -webkit-overflow-scrolling: touch; }
+.upd-hint { display: flex; gap: 6px; align-items: flex-start; margin-top: 12px; color: var(--sub); font-size: 11.5px; line-height: 1.55; }
+.upd-hint .ic { width: 14px; height: 14px; flex: none; margin-top: 2px; color: var(--ok); }
+.upd-btns { display: flex; gap: 10px; margin-top: 16px; }
+.upd-btns .btn { height: 44px; border-radius: 12px; }
+.set-action .upd-cur { display: inline-flex; align-items: center; gap: 2px; }
+@media (max-width: 340px) {
+  .upd-hero b { font-size: 18px; }
+  .upd-notes { max-height: 32vh; }
+}
