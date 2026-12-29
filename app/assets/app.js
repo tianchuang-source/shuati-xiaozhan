@@ -1662,7 +1662,7 @@
   }
 
   // ================= 版本更新检查 =================
-  var APP_VERSION_NAME = '1.4';
+  var APP_VERSION_NAME = '1.5';
   var APP_VERSION_CODE = 0; // 启动后由原生端 __setAppVersion 注入
   var UPDATE_CHECK_INTERVAL = 12 * 60 * 60 * 1000;
   var updateChecking = false, updateCheckManual = false, updateInfo = null;
