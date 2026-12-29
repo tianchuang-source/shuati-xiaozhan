@@ -87,6 +87,8 @@ public class MainActivity extends Activity {
     private volatile String pendingDocxName = "";
     private volatile String pendingDocxText = "";
     private volatile String pendingDocxError = "";
+    private volatile String pendingDocxType = "";
+    private volatile String pendingPdfBase64 = "";
     private volatile String pendingImport = "";
     private volatile String pendingImportError = "";
     private volatile String pendingBgImage = "";
@@ -324,6 +326,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getLastError() {
             return pendingDocxError;
+        }
+
+        @JavascriptInterface
+        public String getLastFileType() {
+            return pendingDocxType;
+        }
+
+        @JavascriptInterface
+        public String getLastPdfBase64() {
+            return pendingPdfBase64;
         }
 
         @JavascriptInterface
@@ -621,9 +633,11 @@ public class MainActivity extends Activity {
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("*/*");
             intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    "application/pdf",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     "application/msword",
                     "text/plain",
+                    "text/markdown",
                     "application/octet-stream"
             });
             startActivityForResult(intent, REQ_DOCX);
@@ -923,19 +937,36 @@ public class MainActivity extends Activity {
     }
 
     // ================= docx 解析 =================
+    private static final int MAX_PDF_BYTES = 30 * 1024 * 1024;
+
     private void handleDocxUri(Uri uri) {
         String name = queryDisplayName(uri);
         String lower = name.toLowerCase(Locale.ROOT);
+        pendingDocxName = "";
+        pendingDocxText = "";
+        pendingDocxError = "";
+        pendingDocxType = "";
+        pendingPdfBase64 = "";
         try {
             if (lower.endsWith(".doc")) {
-                pendingDocxName = "";
-                pendingDocxText = "";
                 pendingDocxError = "不支持旧版 .doc，请在 Word/WPS 中另存为 .docx 后再导入";
                 callJs("window.__onDocxReady && window.__onDocxReady()");
                 return;
             }
             InputStream in = getContentResolver().openInputStream(uri);
             if (in == null) throw new IOException("无法打开文件");
+            if (lower.endsWith(".pdf")) {
+                byte[] bytes = readAllBytes(in);
+                if (bytes.length > MAX_PDF_BYTES) {
+                    pendingDocxError = "PDF 文件过大（超过 30 MB），请压缩或拆分后再导入";
+                } else {
+                    pendingDocxName = name;
+                    pendingDocxType = "pdf";
+                    pendingPdfBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                }
+                callJs("window.__onDocxReady && window.__onDocxReady()");
+                return;
+            }
             String text;
             if (lower.endsWith(".txt") || lower.endsWith(".md")) {
                 text = new String(readAllBytes(in), StandardCharsets.UTF_8);
@@ -947,19 +978,16 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
             if (text == null || text.trim().isEmpty()) {
-                pendingDocxName = "";
-                pendingDocxText = "";
                 pendingDocxError = "文档内容为空，或未读取到文字（图片/扫描版文档暂不支持）";
             } else {
                 pendingDocxName = name;
                 pendingDocxText = text;
                 pendingDocxError = "";
+                pendingDocxType = "text";
             }
         } catch (Exception e) {
-            pendingDocxName = "";
-            pendingDocxText = "";
             String msg = e.getMessage();
-            pendingDocxError = "导入失败：" + (msg == null ? "无法解析该文件，请确认是有效的 .docx 文档" : msg);
+            pendingDocxError = "导入失败：" + (msg == null ? "无法解析该文件，请确认是有效的 .docx / .pdf 文档" : msg);
         }
         callJs("window.__onDocxReady && window.__onDocxReady()");
     }

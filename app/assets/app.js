@@ -11,6 +11,10 @@
   var Android = window.Android || null;
   var Parser = window.QSParser;
   var QSOcr = window.QSOcr || null;
+  var PDFJS = window.pdfjsLib || null;
+  var PDF_BASE = '';
+  try { PDF_BASE = new URL('./vendor/pdfjs/', window.location.href).href; } catch (e) { PDF_BASE = 'vendor/pdfjs/'; }
+  if (PDFJS && PDFJS.GlobalWorkerOptions) PDFJS.GlobalWorkerOptions.workerSrc = PDF_BASE + 'pdf.worker.min.js';
   var TYPE_NAMES = Parser.TYPE_NAMES;
   var TYPE_SHORT = Parser.TYPE_SHORT;
   var TYPE_ORDER = ['single', 'multi', 'judge', 'short', 'calc'];
@@ -415,7 +419,7 @@
       cards = '<div class="empty">' +
         '<div class="e-ico">' + icon('book') + '</div>' +
         '<div class="e-title">还没有题库</div>' +
-        '<div class="e-desc">点击上方「导入 Word 题库」选择 .docx 文件，或点「图片识别导入」选择题目截图；自动识别题目、答案和解析，整理成单选、多选、判断、简答、计算五类题。</div>' +
+        '<div class="e-desc">点击上方「导入 Word / PDF 题库」选择 .docx / .pdf 文件，或点「图片识别导入」选择题目截图；自动识别题目、答案和解析，整理成单选、多选、判断、简答、计算五类题。</div>' +
         '</div>';
     } else {
       db.banks.forEach(function (b) {
@@ -439,7 +443,7 @@
       '<div class="scroll-root" data-scrollkey="home" style="flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch">' +
         '<div class="home-hero">' +
           '<div class="hero-top">' +
-            '<div><div class="hero-title">刷题小栈</div><div class="hero-sub">导入 Word / 图片题库 · 自动整理 · 考前高效刷题</div></div>' +
+            '<div><div class="hero-title">刷题小栈</div><div class="hero-sub">导入 Word / PDF / 图片题库 · 自动整理 · 考前高效刷题</div></div>' +
             '<button class="hero-gear" data-act="open-settings">' + icon('gear') + '</button>' +
           '</div>' +
           '<div class="hero-stats">' +
@@ -448,7 +452,7 @@
             '<div class="hero-stat"><b>' + doneQ + '</b><span>已练题数</span></div>' +
           '</div>' +
           '<div class="import-row">' +
-            '<button class="import-btn" data-act="import">' + icon('plus') + ' 导入 Word 题库 (.docx)</button>' +
+            '<button class="import-btn" data-act="import">' + icon('plus') + ' 导入 Word / PDF 题库</button>' +
             '<button class="import-btn alt" data-act="import-images">' + icon('image') + ' 图片识别导入</button>' +
           '</div>' +
         '</div>' +
@@ -457,10 +461,10 @@
           cards +
           '<div class="tips-card" data-act="show-help">' +
             '<div class="t-ico">' + icon('bulb') + '</div>' +
-            '<div style="flex:1"><b style="color:var(--text)">题库怎么导入？图片也能识别吗？</b><br>查看 Word 格式说明与图片识别导入方法</div>' +
+            '<div style="flex:1"><b style="color:var(--text)">题库怎么导入？图片也能识别吗？</b><br>查看 Word / PDF 格式说明与图片识别导入方法</div>' +
             '<div class="t-arrow">' + icon('right') + '</div>' +
           '</div>' +
-          '<div class="home-foot">所有数据仅保存在本机，离线可用<br>支持 .docx 题库与题目截图识别，配图自动挂到对应题目</div>' +
+          '<div class="home-foot">所有数据仅保存在本机，离线可用<br>支持 .docx / .pdf 题库与题目截图识别，配图自动挂到对应题目</div>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -1658,7 +1662,7 @@
   }
 
   // ================= 版本更新检查 =================
-  var APP_VERSION_NAME = '1.3';
+  var APP_VERSION_NAME = '1.4';
   var APP_VERSION_CODE = 0; // 启动后由原生端 __setAppVersion 注入
   var UPDATE_CHECK_INTERVAL = 12 * 60 * 60 * 1000;
   var updateChecking = false, updateCheckManual = false, updateInfo = null;
@@ -1869,7 +1873,7 @@
         '<div class="about-box">' +
           '<div class="app-logo">' + icon('book') + '</div>' +
           '<b>刷题小栈 ' + esc('v' + APP_VERSION_NAME) + '</b>' +
-          '核心功能纯离线运行 · 题库与成绩仅保存在本机<br>仅检查更新时联网访问 GitHub，不上传任何个人数据<br>支持导入 Word(.docx) 与图片识别，自动整理成五类题型<br>错题本支持背题模式、答题模式与按错题次数练习' +
+          '核心功能纯离线运行 · 题库与成绩仅保存在本机<br>仅检查更新时联网访问 GitHub，不上传任何个人数据<br>支持导入 Word(.docx)、PDF 与图片识别，自动整理成五类题型<br>错题本支持背题模式、答题模式与按错题次数练习' +
           '<div class="about-copy">© 2026 天窗tianchuang · 保留所有权利<br>源码公开，仅供个人学习，禁止商用<br>PolyForm Noncommercial License 1.0.0</div>' +
         '</div>' +
       '</div></div>';
@@ -2415,7 +2419,7 @@
   function openHelp() {
     var ex = '一、单项选择题（每题2分）\n1. 习近平新时代中国特色社会主义思想的核心内容是（ ）。\nA. 十个明确  B. 八个明确  C. 十四个坚持  D. 两个确立\n答案：A\n解析：……\n\n二、多项选择题\n1. 新发展理念包括（ ）。\nA. 创新 B. 协调 C. 绿色 D. 开放 E. 共享\n答案：ABCDE\n\n三、判断题\n1. 依法治国是基本方略。（ ）\n答案：√\n\n四、简答题\n1. 简述社会主义核心价值观。\n答：……\n\n五、计算题\n1. 已知……求……\n解：……';
     var body =
-      '<div class="help-step"><div class="help-num">1</div><div class="help-txt">把题目整理成 <b>Word 文档（.docx）</b>，旧版 .doc 请先在 Word/WPS 里「另存为 .docx」。</div></div>' +
+      '<div class="help-step"><div class="help-num">1</div><div class="help-txt">把题目整理成 <b>Word 文档（.docx）</b>或<b>文字版 PDF</b>；旧版 .doc 请先另存为 .docx，扫描版/图片版 PDF 请改用「图片识别导入」。</div></div>' +
       '<div class="help-step"><div class="help-num">2</div><div class="help-txt">每道题以 <b>数字序号</b> 开头（如 <b>1.</b> <b>1、</b>），选项写成 <b>A. B. C. D.</b>，答案用 <b>答案：A</b> 或 <b>【答案】A</b>，解析用 <b>解析：</b> 或 <b>【解析】</b>。简答/计算题答案可用 <b>答：</b> <b>解：</b> <b>参考答案：</b>。</div></div>' +
       '<div class="help-step"><div class="help-num">3</div><div class="help-txt">在大题标题里写清题型，如 <b>一、单项选择题</b>、<b>二、多选题</b>、<b>三、判断题</b>、<b>四、简答题</b>、<b>五、计算题</b>；章节标题写成 <b>第一章 XXX</b> 即可支持章节练习。单题也可在题干前加 <b>【单选】【多选】【判断】【简答】【计算】</b> 或 <b>判断：</b> 等前缀。</div></div>' +
       '<div class="help-step"><div class="help-num">4</div><div class="help-txt">也支持答案嵌在题干括号里的写法，如 <b>（ A ）</b>、<b>（ √ ）</b>，以及「题目 | 答案」两列表格。识别不准确的题可在刷题时点「纠错」手动修改。</div></div>' +
@@ -2431,8 +2435,8 @@
   function openImportFail(name) {
     var body = '<div class="help-txt">没有从 <b>' + esc(name) + '</b> 中识别出题目，可能是文档格式不符合常见试卷排版。请检查：</div>' +
       '<div class="help-step" style="margin-top:10px"><div class="help-num">1</div><div class="help-txt">题目是否以数字序号开头（如 <b>1.</b> 或 <b>1、</b>）？</div></div>' +
-      '<div class="help-step"><div class="help-num">2</div><div class="help-txt">文件是否为真正的 <b>.docx</b>（不是改了后缀名的 .doc 或扫描图片版 Word）？</div></div>' +
-      '<div class="help-step"><div class="help-num">3</div><div class="help-txt">题目文字是否在文本框、图片里？目前仅支持普通段落和表格中的文字。</div></div>' +
+      '<div class="help-step"><div class="help-num">2</div><div class="help-txt">文件是否为真正的 <b>.docx / .pdf</b>（不是改了后缀名的 .doc、加密 PDF 或扫描图片版文档）？</div></div>' +
+      '<div class="help-step"><div class="help-num">3</div><div class="help-txt">题目文字是否在图片里？扫描版文档请使用「图片识别导入」；文本型 Word/PDF 建议使用普通段落和表格排版。</div></div>' +
       '<div style="display:flex;gap:10px;margin-top:14px"><button class="btn light" style="flex:1" data-act="close-modal">关闭</button><button class="btn primary" style="flex:1" data-act="show-help">查看格式说明</button></div>';
     openModal(modalBox('未识别到题目', body, { maskClose: true }));
   }
@@ -2442,7 +2446,7 @@
     var res;
     try { res = Parser.parseText(text); } catch (e) { res = { questions: [], counts: {}, warnNoAnswer: 0 }; }
     if (!res.questions || !res.questions.length) { openImportFail(name); return; }
-    var fileName = /\.docx$/i.test(name) ? name : (name.replace(/\.[^.]+$/, '') + '.docx');
+    var fileName = /\.(docx|pdf|txt|md)$/i.test(name) ? name : (name.replace(/\.[^.]+$/, '') + '.docx');
     var existIdx = -1;
     for (var i = 0; i < db.banks.length; i++) if (db.banks[i].name === fileName) { existIdx = i; break; }
     var apply = function (overwrite) {
@@ -2465,6 +2469,100 @@
     }
   }
 
+  // ================= PDF 导入（离线 pdf.js 提取文字） =================
+  var pdfParsing = false;
+  function base64ToBytes(b64) {
+    var bin = atob(b64 || '');
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  function pdfPageText(items) {
+    var lines = [], line = '', lastY = null, lastX = null, lastH = 10;
+    function flush() {
+      var t = line.replace(/[ \t]+$/, '').replace(/^[ \t]+/, '');
+      if (t.trim()) lines.push(t);
+      line = '';
+    }
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i], str = it.str || '';
+      if (!str) { if (it.hasEOL) flush(); continue; }
+      var tr = it.transform || [1, 0, 0, 1, 0, 0];
+      var x = tr[4] || 0, y = tr[5] || 0, h = Math.abs(tr[3]) || it.height || 10;
+      if (lastY === null) {
+        line = str;
+      } else if (Math.abs(y - lastY) > Math.max(h, lastH) * 0.55) {
+        flush(); line = str;
+      } else {
+        var gap = x - lastX;
+        var prevCh = line ? line.charAt(line.length - 1) : '';
+        var nextCh = str.charAt(0);
+        var cjk = /[\u3000-\u9fff\uff00-\uffef\u2e80-\u2eff]/;
+        if (gap > h * 1.4 || (gap > h * 0.55 && !(cjk.test(prevCh) && cjk.test(nextCh)))) line += ' ';
+        line += str;
+      }
+      lastY = y; lastX = x + (it.width || 0); lastH = h;
+      if (it.hasEOL) flush();
+    }
+    flush();
+    return lines.join('\n');
+  }
+  function cleanPdfText(raw) {
+    var out = [];
+    String(raw || '').replace(/\r/g, '').split('\n').forEach(function (line) {
+      line = line.replace(/[ \t]+/g, ' ').trim();
+      if (!line) return;
+      if (/^(?:第\s*\d+\s*页(?:\s*[/，,]?\s*共\s*\d+\s*页)?|[-—–]\s*\d+\s*[-—–]|\d{1,4}\s*\/\s*\d{1,4}|\d{1,4})$/.test(line)) return;
+      out.push(line);
+    });
+    return out.join('\n');
+  }
+  function extractPdfTextFromBytes(bytes) {
+    if (!PDFJS) return Promise.reject(new Error('PDF 解析组件未加载'));
+    return PDFJS.getDocument({
+      data: bytes,
+      cMapUrl: PDF_BASE + 'cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: PDF_BASE + 'standard_fonts/'
+    }).promise.then(function (pdf) {
+      var pages = [], chain = Promise.resolve();
+      for (var p = 1; p <= pdf.numPages; p++) {
+        chain = chain.then(function (pageNo) {
+          return function () {
+            return pdf.getPage(pageNo).then(function (page) {
+              return page.getTextContent({ normalizeWhitespace: false }).then(function (tc) {
+                pages.push(pdfPageText(tc.items || []));
+                try { page.cleanup(); } catch (e) {}
+              });
+            });
+          };
+        }(p));
+      }
+      return chain.then(function () {
+        try { pdf.destroy(); } catch (e) {}
+        return cleanPdfText(pages.join('\n'));
+      });
+    });
+  }
+  function importPdfBase64(name, b64) {
+    if (pdfParsing) { toast('正在解析 PDF，请稍候…'); return Promise.resolve(); }
+    if (!PDFJS) { toast('PDF 解析组件未加载，请更新 App 后重试'); return Promise.resolve(); }
+    if (!b64) { toast('未能读取 PDF 文件'); return Promise.resolve(); }
+    pdfParsing = true;
+    toast('正在解析 PDF…');
+    var bytes;
+    try { bytes = base64ToBytes(b64); } catch (e) { pdfParsing = false; toast('PDF 文件读取失败'); return Promise.resolve(); }
+    return extractPdfTextFromBytes(bytes).then(function (text) {
+      pdfParsing = false;
+      if (!text || !text.trim()) { toast('PDF 未提取到文字，可能是扫描版/图片版，请改用「图片识别导入」'); return; }
+      importFromDocxText(name || '题库.pdf', text);
+    }).catch(function (e) {
+      pdfParsing = false;
+      var msg = e && e.message ? e.message : '无法解析该 PDF';
+      toast('PDF 解析失败：' + msg + '（加密或损坏的 PDF 暂不支持）');
+    });
+  }
+
   function showImportSummary(bank, res) {
     var c = res.counts;
     var chips = '';
@@ -2481,12 +2579,20 @@
 
   // 供调试 / 预览使用：直接以文本导入题库
   window.__importText = function (name, text) { importFromDocxText(name || '题库.docx', text || ''); };
+  window.__importPdfBase64 = function (name, b64) { return importPdfBase64(name || '题库.pdf', b64 || ''); };
   window.__onDocxReady = function () {
     try {
       if (!Android) return;
       var err = Android.getLastError();
       if (err) { toast(err); return; }
       var name = Android.getLastFileName() || '题库.docx';
+      var fileType = Android.getLastFileType ? (Android.getLastFileType() || 'text') : 'text';
+      if (fileType === 'pdf') {
+        var b64 = Android.getLastPdfBase64 ? (Android.getLastPdfBase64() || '') : '';
+        if (!b64) { toast('未能读取 PDF 文件'); return; }
+        importPdfBase64(name, b64);
+        return;
+      }
       var text = Android.getLastText() || '';
       if (!text.trim()) { openImportFail(name); return; }
       importFromDocxText(name, text);
@@ -2745,7 +2851,7 @@
     },
     'import': function () {
       if (Android && Android.pickDocx) { Android.pickDocx(); return; }
-      toast('请在手机 App 内导入 .docx 文件（当前为预览模式）');
+      toast('请在手机 App 内导入 .docx / .pdf 文件（当前为预览模式）');
     },
     'import-images': function (el) {
       startImageImport((el && el.dataset && el.dataset.bank) || '');
